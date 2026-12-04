@@ -9,7 +9,6 @@
 [![ios](https://github.com/sriharsha-y/pqc-mobile-client/actions/workflows/ios.yml/badge.svg)](https://github.com/sriharsha-y/pqc-mobile-client/actions/workflows/ios.yml)
 [![release](https://github.com/sriharsha-y/pqc-mobile-client/actions/workflows/release.yml/badge.svg)](https://github.com/sriharsha-y/pqc-mobile-client/releases)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.sriharsha-y/pqc-mobile-client?label=Maven%20Central&color=blue)](https://central.sonatype.com/artifact/io.github.sriharsha-y/pqc-mobile-client)
-[![CocoaPods](https://img.shields.io/cocoapods/v/PqcCore?label=CocoaPods&color=blue)](https://cocoapods.org/pods/PqcCore)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Post-Quantum TLS HTTPS client for mobile — **iOS 13+** and **Android API 24+**. A single Rust core (`rustls` + `aws-lc-rs` + `reqwest`) exposed to **Kotlin and Swift** via UniFFI, so native iOS, native Android, and React Native apps can negotiate the **`X25519MLKEM768`** hybrid (IANA `0x11EC`) against PQC-enabled servers on OS versions that don't have native PQC TLS yet.
@@ -32,16 +31,16 @@ This crate is a **unified, single-codebase** alternative that works on every sup
 implementation("io.github.sriharsha-y:pqc-mobile-client:0.12.0") // x-release-please-version
 ```
 
-**iOS — CocoaPods**
-
-```ruby
-pod 'PqcCore', '~> 0.12.0' # x-release-please-version
-```
-
-**iOS — Swift Package Manager**
+**iOS — Swift Package Manager** (recommended)
 
 ```swift
 .package(url: "https://github.com/sriharsha-y/pqc-mobile-client.git", from: "0.12.0") // x-release-please-version
+```
+
+**iOS — CocoaPods** (e.g. React Native): pin the podspec at a release tag. CocoaPods Trunk became read-only on 2026-12-02, so `pod 'PqcCore', '~> X.Y'` no longer receives new versions.
+
+```ruby
+pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.12.0/PqcCore.podspec' # x-release-please-version
 ```
 
 The Android AAR is self-contained — it bundles the native `.so` files, the generated Kotlin bindings, and the `rustls-platform-verifier` glue, so no extra repositories or manual wiring are needed. Full setup (including the one-time `PqcAndroidInit.init` call) is in the [Android](docs/android.md) and [iOS](docs/ios.md) guides.
@@ -205,7 +204,7 @@ make help       # list all targets
 
 ## Releases
 
-Automated by [release-please](https://github.com/googleapis/release-please) from conventional commits on `main`: merging the generated release PR tags `vX.Y.Z`, cuts the GitHub Release, and publishes to Maven Central, CocoaPods Trunk, and SwiftPM. No manual tagging. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Automated by [release-please](https://github.com/googleapis/release-please) from conventional commits on `main`: merging the generated release PR tags `vX.Y.Z`, cuts the GitHub Release, and publishes to Maven Central and SwiftPM. (CocoaPods consumers use the tag-pinned podspec; Trunk is read-only.) No manual tagging. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Dependencies
 
