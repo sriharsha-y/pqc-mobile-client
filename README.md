@@ -28,19 +28,19 @@ This crate is a **unified, single-codebase** alternative that works on every sup
 **Android — Maven Central**
 
 ```kotlin
-implementation("io.github.sriharsha-y:pqc-mobile-client:0.12.0") // x-release-please-version
+implementation("io.github.sriharsha-y:pqc-mobile-client:0.13.0") // x-release-please-version
 ```
 
 **iOS — Swift Package Manager** (recommended)
 
 ```swift
-.package(url: "https://github.com/sriharsha-y/pqc-mobile-client.git", from: "0.12.0") // x-release-please-version
+.package(url: "https://github.com/sriharsha-y/pqc-mobile-client.git", from: "0.13.0") // x-release-please-version
 ```
 
 **iOS — CocoaPods** (e.g. React Native): pin the podspec at a release tag. CocoaPods Trunk became read-only on 2026-12-02, so `pod 'PqcCore', '~> X.Y'` no longer receives new versions.
 
 ```ruby
-pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.12.0/PqcCore.podspec' # x-release-please-version
+pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.13.0/PqcCore.podspec' # x-release-please-version
 ```
 
 The Android AAR is self-contained — it bundles the native `.so` files, the generated Kotlin bindings, and the `rustls-platform-verifier` glue, so no extra repositories or manual wiring are needed. Full setup (including the one-time `PqcAndroidInit.init` call) is in the [Android](docs/android.md) and [iOS](docs/ios.md) guides.

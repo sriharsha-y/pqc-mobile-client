@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.13.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.12.0...v0.13.0) (2026-12-04)
+
+
+### Features
+
+* **android:** opt-in CRL network security config and blocked-CRL warning ([8b528e3](https://github.com/sriharsha-y/pqc-mobile-client/commit/8b528e366715f97dcab22a2729558ab4499edd1e))
+* **client:** log the redacted error chain of failed requests at debug level ([f4306ec](https://github.com/sriharsha-y/pqc-mobile-client/commit/f4306ec4a0bf9178922217e06b2a3991a75197da))
+
+
+### Bug Fixes
+
+* clear RustSec advisories, fix Android CRL verification failures and DNS resolver default ([4df5ef4](https://github.com/sriharsha-y/pqc-mobile-client/commit/4df5ef4e171b74f580e8ab0c1007a9c28adae2ba))
+* **client:** use the system DNS resolver by default as documented ([b00afaf](https://github.com/sriharsha-y/pqc-mobile-client/commit/b00afafdc772e94ace7156c23d34bee8bd0392ec))
+* **deps:** clear RustSec advisories; use rustls' aws-lc-rs provider directly ([70506e5](https://github.com/sriharsha-y/pqc-mobile-client/commit/70506e5091c2ebe5ed34eb27b5416bf0bcba3d24))
+
 ## [0.12.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.11.0...v0.12.0) (2026-06-11)
 
 
