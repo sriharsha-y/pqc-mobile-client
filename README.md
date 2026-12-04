@@ -46,6 +46,8 @@ pod 'PqcCore', '~> 0.12.0' # x-release-please-version
 
 The Android AAR is self-contained — it bundles the native `.so` files, the generated Kotlin bindings, and the `rustls-platform-verifier` glue, so no extra repositories or manual wiring are needed. Full setup (including the one-time `PqcAndroidInit.init` call) is in the [Android](docs/android.md) and [iOS](docs/ios.md) guides.
 
+> **Android: allow CRL downloads.** Android fetches certificate revocation lists over plain `http://`, and the default cleartext policy blocks that. Certificates from Let's Encrypt, Google Trust Services and SSL.com then fail verification. Add `android:networkSecurityConfig="@xml/pqc_network_security_config"` to your `<application>`, or merge its block into your existing config. See [Android guide §17](docs/android.md#17-certificate-revocation-crl-on-android).
+
 ## Usage
 
 Most apps wire this into their existing HTTP stack — an **OkHttp `Interceptor`** on Android or a **`URLProtocol`** on iOS — so the rest of the app keeps using its normal networking API. You can also call it directly:

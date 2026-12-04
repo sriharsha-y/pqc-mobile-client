@@ -118,6 +118,18 @@ jobs:
           fi
           echo "OK: AAR ships consumer ProGuard rules (proguard.txt)."
 
+      # The opt-in CRL allowlist consumers reference as
+      # @xml/pqc_network_security_config (docs/android.md section 17).
+      - name: Assert AAR ships the CRL network security config
+        run: |
+          AAR=android/build/outputs/aar/pqc-mobile-client-release.aar
+          if ! unzip -l "$AAR" | grep -q 'res/xml/pqc_network_security_config.xml'; then
+            echo "::error::$AAR is missing res/xml/pqc_network_security_config.xml."
+            unzip -l "$AAR"
+            exit 1
+          fi
+          echo "OK: AAR ships res/xml/pqc_network_security_config.xml."
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

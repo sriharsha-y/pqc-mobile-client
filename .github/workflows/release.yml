@@ -134,7 +134,15 @@ jobs:
             unzip -l "$AAR"
             exit 1
           fi
-          echo "OK: AAR contract holds — bindings + PqcInterceptor + rustls-pv glue + ProGuard rules all present."
+          # The opt-in CRL allowlist consumers reference as
+          # @xml/pqc_network_security_config (docs/android.md section 17).
+          if ! unzip -l "$AAR" | grep -q 'res/xml/pqc_network_security_config.xml'; then
+            echo "::error::$AAR is missing res/xml/pqc_network_security_config.xml."
+            echo "::error::Audit android/src/main/res/ and scripts/sync-rustls-platform-verifier-android.sh."
+            unzip -l "$AAR"
+            exit 1
+          fi
+          echo "OK: AAR contract holds — bindings + PqcInterceptor + rustls-pv glue + ProGuard rules + CRL config all present."
 
       - name: Package
         run: |
@@ -157,10 +165,13 @@ jobs:
           # Include android/libs/ (the rustls-platform-verifier glue jar):
           # tarball consumers need it on their classpath or the first
           # handshake hits NoClassDefFoundError: CertificateVerifier.
+          # And res/xml/pqc_network_security_config.xml, the opt-in CRL
+          # allowlist (docs/android.md section 17).
           tar -czf "dist/${ARCHIVE}" \
               -C target jniLibs \
               -C "../$STAGE" kotlin \
-              -C ../../android libs
+              -C ../../android libs \
+              -C src/main res/xml/pqc_network_security_config.xml
           rm -rf "$STAGE"
           echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
 
