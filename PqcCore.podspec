@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version          = '0.12.0' # x-release-please-version
   s.summary          = 'Post-Quantum TLS HTTPS client (Rust + UniFFI) — iOS XCFramework + Swift bindings.'
   s.description      = <<-DESC
-    Vendors PqcCore.xcframework (rustls + rustls-post-quantum + aws-lc-rs)
+    Vendors PqcCore.xcframework (rustls + aws-lc-rs, X25519MLKEM768 hybrid)
     and the UniFFI-generated Swift binding. Consumers do not need a local
     build; the podspec fetches the prebuilt XCFramework + Swift binding from
     the matching GitHub release asset (PqcCore-X.Y.Z.zip).

@@ -74,9 +74,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # verifier the default trust source — both already the case for our prior
 # 0.12 config, so the change is mostly a feature-rename. We use
 # `rustls-no-provider` (renamed from `rustls-tls-manual-roots-no-provider`)
-# so reqwest doesn't install its own CryptoProvider — we install
-# rustls-post-quantum's provider via `use_preconfigured_tls`.
-reqwest = { version = "0.13", default-features = false, features = [
+# so reqwest doesn't install its own CryptoProvider — we install rustls's
+# aws-lc-rs provider (PQ-first) via `use_preconfigured_tls`.
+#
+# Floor 0.13.5: 0.13.4 is the first release that strips credentials on an
+# HTTPS→HTTP redirect (scheme change); never resolve below it.
+reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls-no-provider",
     "http2",
     "gzip",
@@ -90,20 +93,37 @@ reqwest = { version = "0.13", default-features = false, features = [
     "hickory-dns",
 ] }
 
-# TLS with post-quantum support
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-rustls-post-quantum = "0.2"
-# Bumped 0.5 → 0.7 to satisfy reqwest 0.13's transitive requirement
-# (`rustls-platform-verifier >=0.6.0, <0.8.0`). 0.7's API moves audited
-# in src/tls.rs; functionality unchanged.
-rustls-platform-verifier = "0.7"
+# TLS with post-quantum support.
+#
+# Since rustls 0.23.48 the aws-lc-rs provider puts X25519MLKEM768 first
+# regardless of crate features (the old `prefer-post-quantum` feature is now
+# a no-op), so we use rustls's own provider directly. This replaced the
+# `rustls-post-quantum` crate, whose `provider()` had become a plain
+# re-export of `rustls::crypto::aws_lc_rs::default_provider()`.
+#
+# Floor 0.23.48 — the first release that is PQ-first without the feature
+# flag, and past these advisories that affect this client:
+#   RUSTSEC-2026-0349 (>=0.23.46): unauthenticated ServerHello could
+#     downgrade later connections to classical-only key exchange.
+#   RUSTSEC-2026-0285 (>=0.23.45): TLS 1.3 handshake messages accepted
+#     across encryption-level boundaries.
+rustls = { version = "0.23.48", default-features = false, features = [
+    "std",
+    "tls12",
+    "aws_lc_rs",
+] }
+# Floor 0.7.1: its Android half (the `rustls-platform-verifier-android`
+# 0.2.0 Kotlin component, bundled into our AAR by scripts/build-android.sh)
+# must match this crate's JNI contract exactly. 0.7.1 also fixes an
+# infinite loop on Android when the user disables a system trust anchor.
+rustls-platform-verifier = "0.7.1"
 
 # Crypto provider (ML-KEM, SHA-256 for SPKI hashing). aws-lc-rs is built on
 # AWS-LC, which is FIPS-capable via the crate's "fips" feature (the validated
 # AWS-LC-FIPS module). This build intentionally uses the standard, non-FIPS
 # "aws-lc-sys" configuration — enabling "fips" requires a frozen validated
 # source rev with a narrower platform matrix (not all Android/iOS targets).
-aws-lc-rs = { version = "1.13", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 
 # Cert parsing for SPKI extraction (cert pinning)
 x509-parser = "0.16"

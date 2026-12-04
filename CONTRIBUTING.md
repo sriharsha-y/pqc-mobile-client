@@ -36,7 +36,7 @@ that hash. Now PqcConfig construction returns InvalidRequest.
 
 ci: cache cargo registry across release workflow jobs
 
-chore: bump rustls-post-quantum 0.2 → 0.3
+chore: bump aws-lc-rs 1.19 → 1.20
 ```
 
 ### Commit body and footer

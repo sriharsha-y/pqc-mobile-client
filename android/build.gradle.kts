@@ -120,7 +120,7 @@ mavenPublishing {
         description.set(
             "Post-Quantum TLS HTTPS client for iOS and Android (native + " +
                 "React Native) via UniFFI. Negotiates X25519MLKEM768 hybrid PQ " +
-                "with rustls + rustls-post-quantum + aws-lc-rs."
+                "with rustls + aws-lc-rs."
         )
         inceptionYear.set("2026")
         url.set("https://github.com/sriharsha-y/pqc-mobile-client")

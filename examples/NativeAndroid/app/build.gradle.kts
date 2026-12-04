@@ -27,10 +27,13 @@ android {
     //                                the rustls-platform-verifier .so) per ABI
     //   - generated/kotlin/*         the UniFFI-generated bindings (pqc.kt)
     //   - android/src/main/kotlin/*  the hand-written PqcAndroidInit JNI shim
+    //   - android/src/main/res/*     the opt-in CRL network security config
+    //                                (@xml/pqc_network_security_config)
     sourceSets["main"].apply {
         jniLibs.srcDir(rootDir.resolve("../../target/jniLibs"))
         java.srcDir(rootDir.resolve("../../generated/kotlin"))
         java.srcDir(rootDir.resolve("../../android/src/main/kotlin"))
+        res.srcDir(rootDir.resolve("../../android/src/main/res"))
     }
 
     compileOptions {
@@ -70,5 +73,6 @@ dependencies {
     // rustls-platform-verifier's Kotlin glue (org.rustls.platformverifier.*),
     // extracted into android/libs/ by scripts/build-android.sh. Without it the
     // first TLS handshake throws NoClassDefFoundError: CertificateVerifier.
-    implementation(files(rootDir.resolve("../../android/libs/rustls-platform-verifier-0.1.1.jar")))
+    // Version-agnostic so a platform-verifier bump doesn't break the sample.
+    implementation(fileTree(rootDir.resolve("../../android/libs")) { include("*.jar") })
 }

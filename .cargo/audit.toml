@@ -1,0 +1,16 @@
+# cargo-audit configuration (read automatically by `cargo audit`; `make audit`
+# runs it with --deny warnings). Keep this list empty unless an entry is
+# justified here, scoped, and has a removal trigger.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0374 — `basic-toml` is unmaintained (informational; no
+    # vulnerability). Reached only via uniffi_bindgen 0.29 -> askama 0.13, i.e.
+    # the host-only `uniffi-bindgen` code generator behind the `cli` feature.
+    # Not in the dependency graph of any shipped artifact:
+    #   cargo tree --target aarch64-apple-ios --features cache -i basic-toml -e all
+    # prints nothing (same for the Android targets).
+    # REMOVE when UniFFI is upgraded to >= 0.31 (askama >= 0.14 dropped
+    # basic-toml).
+    "RUSTSEC-2026-0374",
+]

@@ -12,7 +12,7 @@
 [![CocoaPods](https://img.shields.io/cocoapods/v/PqcCore?label=CocoaPods&color=blue)](https://cocoapods.org/pods/PqcCore)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Post-Quantum TLS HTTPS client for mobile — **iOS 13+** and **Android API 24+**. A single Rust core (`rustls` + `rustls-post-quantum` + `aws-lc-rs` + `reqwest`) exposed to **Kotlin and Swift** via UniFFI, so native iOS, native Android, and React Native apps can negotiate the **`X25519MLKEM768`** hybrid (IANA `0x11EC`) against PQC-enabled servers on OS versions that don't have native PQC TLS yet.
+Post-Quantum TLS HTTPS client for mobile — **iOS 13+** and **Android API 24+**. A single Rust core (`rustls` + `aws-lc-rs` + `reqwest`) exposed to **Kotlin and Swift** via UniFFI, so native iOS, native Android, and React Native apps can negotiate the **`X25519MLKEM768`** hybrid (IANA `0x11EC`) against PQC-enabled servers on OS versions that don't have native PQC TLS yet.
 
 ## Why
 
@@ -132,7 +132,7 @@ The same Rust core ships to every consumer; only the integration glue at the cal
    ┌─────────────────────────────────────────┐
    │  pqc_client (this crate)                  │
    │  reqwest ─ hyper ─ rustls                 │
-   │  rustls-post-quantum (X25519MLKEM768)     │
+   │  X25519MLKEM768 first (aws-lc-rs)         │
    │  aws-lc-rs (FIPS-capable)                 │
    │  rustls-platform-verifier                 │
    │  tokio                                     │
@@ -212,8 +212,7 @@ Automated by [release-please](https://github.com/googleapis/release-please) from
 | Crate | Purpose |
 |---|---|
 | `reqwest` | HTTP client (redirects, cookies, gzip/brotli, pooling, HTTP/2) |
-| `rustls` | Pure-Rust TLS 1.3 stack |
-| `rustls-post-quantum` | Adds `X25519MLKEM768` to the offered group list |
+| `rustls` | Pure-Rust TLS 1.3 stack; its aws-lc-rs provider offers `X25519MLKEM768` first |
 | `rustls-platform-verifier` | Defers cert validation to the OS trust store |
 | `aws-lc-rs` | Crypto via AWS-LC; FIPS-capable (`fips` feature), non-FIPS in this build (also SPKI SHA-256 for pinning) |
 | `x509-parser` | Extract SPKI bytes from the server cert for pinning |
