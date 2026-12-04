@@ -651,7 +651,10 @@ fn map_midbody_err(e: reqwest::Error) -> PqcError {
 fn map_middleware_err(e: reqwest_middleware::Error) -> PqcError {
     match e {
         reqwest_middleware::Error::Reqwest(e) => map_reqwest_err(e),
-        reqwest_middleware::Error::Middleware(e) => classify_err_chain(e.chain()),
+        reqwest_middleware::Error::Middleware(e) => {
+            log_failure_chain(|| e.chain());
+            classify_err_chain(e.chain())
+        }
     }
 }
 
@@ -674,15 +677,44 @@ fn classify_err_chain<'a>(
     PqcError::Network
 }
 
+/// `PqcError` is flat by design, so the underlying cause is otherwise lost.
+/// Log the full source chain at debug level (visible with the `android-logs`
+/// feature, or any `log` backend at Debug) so a `Network` / `Tls` result can
+/// be diagnosed. Request URLs are redacted from every cause: query strings can
+/// carry tokens. `chain` is a factory because the walk happens twice (collect
+/// URLs, then format).
+fn log_failure_chain<'a, I>(chain: impl Fn() -> I)
+where
+    I: Iterator<Item = &'a (dyn std::error::Error + 'static)>,
+{
+    if log::log_enabled!(log::Level::Debug) {
+        log::debug!("pqc request failed: {}", describe_failure_chain(chain));
+    }
+}
+
+/// The redacted, `<-`-joined cause chain `log_failure_chain` logs.
+fn describe_failure_chain<'a, I>(chain: impl Fn() -> I) -> String
+where
+    I: Iterator<Item = &'a (dyn std::error::Error + 'static)>,
+{
+    let urls: Vec<String> = chain()
+        .filter_map(|err| err.downcast_ref::<reqwest::Error>())
+        .filter_map(|err| err.url().map(|u| u.to_string()))
+        .collect();
+    chain()
+        .map(|err| {
+            urls.iter()
+                .fold(err.to_string(), |msg, u| msg.replace(u.as_str(), "<url>"))
+        })
+        .collect::<Vec<_>>()
+        .join(" <- ")
+}
+
 /// Classify a `reqwest::Error` so callers can tell a transient blip (retry)
 /// from a pinning/trust/TLS failure (don't retry). Pass 1 typed-downcasts to
 /// `&rustls::Error`; pass 2 is a defense-in-depth substring fallback for the
 /// pinning marker when typed access is unavailable.
 fn map_reqwest_err(e: reqwest::Error) -> PqcError {
-    if e.is_timeout() {
-        return PqcError::Timeout;
-    }
-
     let url_str = e.url().map(|u| u.to_string());
 
     let chain = || {
@@ -690,6 +722,12 @@ fn map_reqwest_err(e: reqwest::Error) -> PqcError {
             err.source()
         })
     };
+
+    log_failure_chain(chain);
+
+    if e.is_timeout() {
+        return PqcError::Timeout;
+    }
 
     // Pass 1: typed downcast. `rustls::Error` is the authoritative shape.
     for err in chain() {
@@ -866,6 +904,42 @@ impl Drop for BodyProviderStream {
 
 #[cfg(test)]
 mod tests {
+    /// The debug log of a failed request must never contain the request URL:
+    /// query strings carry tokens. Offline: connection refused on port 1.
+    #[tokio::test]
+    async fn failure_chain_redacts_request_url() {
+        use super::describe_failure_chain;
+        // The crate builds reqwest with `rustls-no-provider`, so a bare
+        // `Client::new()` panics; give it our provider like `new()` does.
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            crate::tls::pq_crypto_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let err = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .build()
+            .unwrap()
+            .get("http://127.0.0.1:1/v1/accounts?access_token=SECRET123")
+            .send()
+            .await
+            .expect_err("nothing listens on port 1");
+        assert!(err.url().is_some(), "fixture must carry a URL to redact");
+        let text = describe_failure_chain(|| {
+            std::iter::successors(Some(&err as &(dyn std::error::Error + 'static)), |e| {
+                e.source()
+            })
+        });
+        assert!(!text.contains("SECRET123"), "token leaked into: {text}");
+        assert!(!text.contains("/v1/accounts"), "path leaked into: {text}");
+        assert!(
+            text.contains("<url>"),
+            "expected redaction marker in: {text}"
+        );
+    }
+
     /// Guard the pinning marker substring against drift (a rename would
     /// silently downgrade PinningFailure to Network).
     #[test]
