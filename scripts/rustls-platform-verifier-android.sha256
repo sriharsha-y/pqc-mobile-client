@@ -1,0 +1,15 @@
+# SHA-256 pins for the rustls-platform-verifier Android component (AAR),
+# checked by scripts/sync-rustls-platform-verifier-android.sh. Format is
+# `shasum -a 256` output: "<sha256>  <file name>".
+#
+# Why pin: since rustls-platform-verifier 0.7.1 the AAR is no longer shipped
+# inside the crates.io package (immutable); it is served from the upstream
+# `maven-archive` git branch, which is mutable. Pinning here makes any change
+# to an already-released artifact fail the build instead of shipping.
+#
+# Adding a version: download the AAR, review it (manifest, res/, classes.jar),
+# then append its hash. 0.2.0 was cross-checked on 2026-12-04: the archive's
+# copy of the 0.1.1 backport is byte-identical to the AAR inside the
+# crates.io `rustls-platform-verifier-android` 0.1.1 package, and 0.2.0
+# matches upstream's published .sha1 sidecar.
+aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b  rustls-platform-verifier-0.2.0.aar

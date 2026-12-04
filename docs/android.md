@@ -59,7 +59,9 @@ That pulls the AAR (with `arm64-v8a`, `armeabi-v7a`, `x86_64` slices), the Kotli
 > implementation("com.squareup.okhttp3:okhttp:4.9.0")  // or higher; 4.0+ supported
 > ```
 
-The published AAR is **self-contained**: it bundles the `rustls-platform-verifier` Kotlin glue (`org.rustls.platformverifier.*`) under its own `libs/` entry. Consumers do **not** need to add a separate Maven repository for it. Upstream ships those classes only as a vendored AAR inside the Cargo registry — `scripts/build-android.sh` extracts that jar and AGP embeds it into our AAR at publish time.
+The published AAR is **self-contained**: it bundles the `rustls-platform-verifier` Kotlin glue (`org.rustls.platformverifier.*`) under its own `libs/` entry. Consumers do **not** need to add a separate Maven repository for it. Upstream serves those classes only from its own GitHub-hosted Maven archive. At build time, `scripts/sync-rustls-platform-verifier-android.sh` downloads the version matching `Cargo.lock` and verifies it against a SHA-256 pinned in this repo. It then extracts the classes jar, and AGP embeds it into our AAR. We take only the classes, not upstream's manifest, so our AAR never changes your app's network security config.
+
+> **Required for most apps: allow CRL downloads.** Android checks certificate revocation by downloading CRLs over plain `http://`. Your app's default cleartext policy blocks that, so servers using Let's Encrypt, Google Trust Services or SSL.com certificates fail with `TrustVerification`. Add one manifest attribute, or merge one block into your existing config. See [Section 17](#17-certificate-revocation-crl-on-android).
 
 ### B — Tarball from the GitHub Release (no Maven access)
 
@@ -68,6 +70,7 @@ For consumers behind corporate proxies that block Maven Central, or for early in
 - `jniLibs/*` → `app/src/main/jniLibs/`
 - `kotlin/io/github/sriharsha_y/pqc/*.kt` → `app/src/main/java/io/github/sriharsha_y/pqc/` (the generated `pqc.kt` plus the hand-written `PqcConfigDefaults.kt` and `PqcInterceptor.kt`)
 - `libs/rustls-platform-verifier-*.jar` → `app/libs/`  (vendored Kotlin glue; without it the first TLS handshake throws `NoClassDefFoundError: org.rustls.platformverifier.CertificateVerifier`)
+- `res/xml/pqc_network_security_config.xml` → `app/src/main/res/xml/`  (the opt-in CRL allowlist; see [Section 17](#17-certificate-revocation-crl-on-android))
 
 Add the JNA + coroutines deps to the consumer's `build.gradle` manually, plus `implementation(fileTree("libs") { include("*.jar") })` so AGP picks up the platform-verifier jar. If you use `PqcInterceptor`, add OkHttp too (see the note in Section 2A). Works but won't survive an Expo `prebuild`.
 
@@ -170,6 +173,8 @@ class MainApplication : Application(), ReactApplication {
 ```
 
 The `AppPqcInterceptor` class is the subclass defined in Section 3.
+
+Also apply the CRL network security config from [Section 17](#17-certificate-revocation-crl-on-android). That includes the **debug-only override**, which keeps Metro reachable: once any network security config is set, Android ignores the `usesCleartextTraffic="true"` that React Native's debug manifest relies on.
 
 ## 6. Direct use — no HTTP framework
 
@@ -505,3 +510,51 @@ The Kotlin-only sugar (`PqcConfig.platformDefault`, default-arg shortcuts, `susp
 - **`PqcException` is sealed** in Kotlin; Java sees it as a regular exception hierarchy (`PqcException.Network`, `PqcException.Tls`, `PqcException.PinningFailure`, `PqcException.TrustVerification`, `PqcException.Timeout`, `PqcException.InvalidRequest`). Catch the base or the specific subclass.
 - **`PqcInterceptor` subclassing from Java** works — it's a Kotlin `open class`. Override `makeConfig(Context)` to return your `PqcConfig`. The interceptor is then added to OkHttp via `OkHttpClient.Builder.addInterceptor(pqcInterceptor)` the same way as in Kotlin.
 - **`BodyProvider` is a Kotlin interface** with two methods (`nextChunk(): ByteArray?` and `cancel(): Unit`); Java implementations are straightforward — implement both.
+
+## 17. Certificate revocation (CRL) on Android
+
+**Most apps need this one-time setup.** Without it, requests to servers whose certificates come from Let's Encrypt, Google Trust Services or SSL.com fail with `PqcError.TrustVerification`. That covers a large share of the web, including `pq.cloudflareresearch.com`.
+
+### Why
+
+Certificate validation goes through Android's own trust manager (via `rustls-platform-verifier`). On API 24+ it also checks whether the server's certificate has been revoked. Most public CAs no longer run OCSP. They publish **CRLs over plain `http://`** instead (CRLs are signed by the CA, so plain HTTP doesn't let an attacker forge one). Android's default cleartext policy (targetSdk 28+) blocks those downloads. The verifier then reports the certificate as revoked, and the request fails. Servers that staple an OCSP response, and private-CA chains, are not affected. See [rustls-platform-verifier#221](https://github.com/rustls/rustls-platform-verifier/issues/221).
+
+The AAR ships the fix as an **opt-in** resource, `@xml/pqc_network_security_config`. It allows cleartext to the CRL distribution hosts of the CAs in the Common CA Database (generated upstream), and nothing else. We don't apply it automatically: a library-declared `android:networkSecurityConfig` would break the manifest merge for every app that already has one.
+
+### Setup — app without its own network security config
+
+```xml
+<!-- app/src/main/AndroidManifest.xml -->
+<application
+    android:networkSecurityConfig="@xml/pqc_network_security_config"
+    ... >
+```
+
+### Setup — app with an existing network security config
+
+Copy the `<domain-config cleartextTrafficPermitted="true">` block from [`android/src/main/res/xml/pqc_network_security_config.xml`](../android/src/main/res/xml/pqc_network_security_config.xml) (use the file at the tag matching your library version) into your own config. It's a separate `<domain-config>`, so it doesn't interact with your existing domain rules or pins. Refresh it when you upgrade the library; the host list tracks the CAs' published CRL locations.
+
+### React Native and other debug builds that use cleartext
+
+Once any network security config is set, Android **ignores `android:usesCleartextTraffic`**. Verified on API 36: with the config set, `usesCleartextTraffic="true"` no longer allows cleartext to `10.0.2.2`. React Native debug builds rely on that attribute to reach Metro, so they would lose their dev server. Shadow the library's resource in the **debug** source set only:
+
+```xml
+<!-- android/app/src/debug/res/xml/pqc_network_security_config.xml -->
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <!-- Debug builds only: Metro over cleartext. Also covers the CRL hosts. -->
+  <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
+```
+
+App resources override library resources of the same name, per build variant. So debug builds get this permissive file, and release builds keep the library's CRL-only allowlist.
+
+### Checking it took effect
+
+`PqcAndroidInit.init()` logs a warning under the `PqcAndroidInit` tag when CRL downloads are blocked. You can also assert it, for example in an instrumentation test:
+
+```kotlin
+check(PqcAndroidInit.isCrlFetchPermitted()) { "CRL allowlist not applied" }
+```
+
+> **Debug builds on slow emulators.** In a *debuggable* build on a slow emulator, the first certificate verification in a process (cold JVM trust manager plus CRL download) can take long enough that the server abandons the handshake. The request then fails with `PqcError.Network` ("connection closed"), and later requests in the same process succeed. Non-debuggable release builds on the same emulator completed the handshake in under a second. If you see this, test with a release build or a physical device before suspecting the library.

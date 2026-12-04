@@ -48,6 +48,7 @@ The Metro bundler starts in a separate terminal automatically. The app shows a c
 - `android/app/src/main/java/com/rnsample/MainApplication.kt` installs the factory in `onCreate()` **before** `super.onCreate()` — late install silently no-ops per [react-native#34789](https://github.com/facebook/react-native/issues/34789).
 - `android/app/src/main/java/com/rnsample/PqcInterceptor.kt` is a thin `RnSamplePqcInterceptor` subclass of the bundled `io.github.sriharsha_y.pqc.PqcInterceptor` — overrides `makeConfig()` for the sample's banking-style posture and adds the `X-Pqc-Mode: off` toggle. Must be the **last** interceptor; later ones never fire because the Rust core terminates the chain.
 - `android/app/proguard-rules.pro` keeps `io.github.sriharsha_y.pqc.**`, JNA, and JNI methods so R8 doesn't strip them.
+- `android/app/src/main/AndroidManifest.xml` sets `android:networkSecurityConfig="@xml/pqc_network_security_config"`, the library's opt-in CRL allowlist. Without it, Let's Encrypt and Google Trust Services certificates fail verification. `android/app/src/debug/res/xml/pqc_network_security_config.xml` shadows it in debug builds only, because a network security config makes Android ignore `usesCleartextTraffic` and Metro would otherwise be unreachable. See [docs/android.md §17](../../docs/android.md#17-certificate-revocation-crl-on-android).
 
 ### iOS — `URLProtocol` interception
 

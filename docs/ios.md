@@ -36,25 +36,7 @@ The simulator slice is dev-only and never ships.
 
 ## 2. Packaging
 
-### CocoaPods (recommended for RN apps; works for native)
-
-The pod is published to the CocoaPods Trunk registry on every release. In the consumer's `Podfile`:
-
-```ruby
-pod 'PqcCore', '~> 0.12.0' # x-release-please-version
-```
-
-`pod install` resolves through Trunk, downloads `PqcCore-X.Y.Z.zip` (XCFramework + Swift bindings) from the matching GitHub Release, and wires it in. No local build of this repo required.
-
-Alternative (no Trunk dependency) — pin directly to the raw podspec URL at a release tag:
-
-```ruby
-pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.12.0/PqcCore.podspec' # x-release-please-version
-```
-
-Useful when the consumer's CocoaPods setup can't reach Trunk (corporate firewalls, custom mirrors), or to pin to a specific tag that hasn't been Trunk-pushed yet.
-
-### Swift Package Manager (recommended for native iOS apps)
+### Swift Package Manager (recommended)
 
 In your app's `Package.swift`:
 
@@ -74,7 +56,21 @@ targets: [
 
 Or in Xcode: **File → Add Package Dependencies…** → paste the repo URL → pick "Up to Next Minor".
 
-SPM verifies the release asset's SHA256 at download time. CocoaPods does not — integrity there relies on HTTPS + GitHub release controls. Prefer SPM (or vendor the XCFramework) if you need byte-level guarantees.
+SPM verifies the release asset's SHA256 at download time. CocoaPods does not; integrity there relies on HTTPS and GitHub release controls. Prefer SPM (or vendor the XCFramework) if you need byte-level guarantees.
+
+### CocoaPods (React Native, or apps that already use CocoaPods)
+
+[CocoaPods Trunk became permanently read-only on 2026-12-02](https://blog.cocoapods.org/CocoaPods-Support-Plans/). The central registry accepts no new versions, so `pod 'PqcCore', '~> X.Y'` resolves to **0.12.0 at most** and never sees later releases. The `pod` tool itself still works (React Native's iOS build keeps using it); point it at the podspec for a release tag instead:
+
+```ruby
+pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.12.0/PqcCore.podspec' # x-release-please-version
+```
+
+`pod install` fetches the podspec at that tag, downloads `PqcCore-X.Y.Z.zip` (XCFramework + Swift bindings) from the matching GitHub Release, and wires it in. No Trunk access or local build of this repo is needed.
+
+- **Upgrading:** there are no version ranges with this form. Change the tag in the URL, then run `pod update PqcCore`.
+- **Use the podspec URL, not `:git`/`:tag`:** a `:git` checkout ignores the podspec's `:http` source, and the source files it lists exist only in the release zip.
+- **Migrating from Trunk:** replace `pod 'PqcCore', '~> 0.12.0'` with the line above. The podspec and release asset layout are unchanged.
 
 ### Apple framework dependencies
 

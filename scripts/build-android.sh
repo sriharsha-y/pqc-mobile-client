@@ -72,34 +72,14 @@ if [ -z "$(find generated/kotlin -name '*.kt' -print -quit)" ]; then
     exit 1
 fi
 
-echo "==> Extracting rustls-platform-verifier Kotlin glue into android/libs/"
-# rustls-platform-verifier ships its Android classes only as a Maven AAR
-# vendored inside the -android crate, which consumers of our AAR can't
-# reach. Extract its classes.jar into android/libs/ so AGP bundles it into
-# our AAR (self-contained, no extra repos for consumers). Locate the crate
-# via cargo metadata.
-PV_INFO=$(cargo metadata --format-version 1 \
-  | jq -r '.packages[] | select(.name=="rustls-platform-verifier-android") | "\(.manifest_path)\n\(.version)"')
-if [ -z "$PV_INFO" ]; then
-    echo "::error::rustls-platform-verifier-android not found in cargo metadata"
-    exit 1
-fi
-PV_MANIFEST=$(echo "$PV_INFO" | sed -n '1p')
-PV_VERSION=$(echo "$PV_INFO" | sed -n '2p')
-PV_DIR=$(dirname "$PV_MANIFEST")
-PV_AAR="$PV_DIR/maven/rustls/rustls-platform-verifier/$PV_VERSION/rustls-platform-verifier-$PV_VERSION.aar"
-if [ ! -f "$PV_AAR" ]; then
-    echo "::error::Expected upstream AAR at $PV_AAR"
-    exit 1
-fi
-
-mkdir -p android/libs
-rm -f android/libs/rustls-platform-verifier-*.jar
-TMP=$(mktemp -d)
-unzip -q -o "$PV_AAR" classes.jar -d "$TMP"
-mv "$TMP/classes.jar" "android/libs/rustls-platform-verifier-$PV_VERSION.jar"
-rm -rf "$TMP"
-echo "  Wrote android/libs/rustls-platform-verifier-$PV_VERSION.jar"
+echo "==> Syncing rustls-platform-verifier Android component"
+# Fetches the version-matched Kotlin glue from upstream's Maven archive,
+# verifies its pinned SHA-256, writes the classes jar into android/libs/ (AGP
+# bundles it into our AAR), and checks the opt-in CRL network security config
+# resource is current. See the script header for why.
+./scripts/sync-rustls-platform-verifier-android.sh
+PV_VERSION=$(cargo metadata --format-version 1 --locked \
+  | jq -r '.packages[] | select(.name=="rustls-platform-verifier-android") | .version')
 
 echo
 echo "Android build complete:"

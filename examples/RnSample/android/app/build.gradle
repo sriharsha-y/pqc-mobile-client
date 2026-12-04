@@ -115,6 +115,9 @@ android.sourceSets["main"].java.srcDir(file("../../../../generated/kotlin"))
 // Hand-written glue: bundled in the Maven Central AAR, but source-path mode
 // here consumes the raw bindings, so add the source set explicitly.
 android.sourceSets["main"].java.srcDir(file("../../../../android/src/main/kotlin"))
+// The opt-in CRL network security config (@xml/pqc_network_security_config),
+// also bundled in the AAR. See docs/android.md section 17.
+android.sourceSets["main"].res.srcDir(file("../../../../android/src/main/res"))
 
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin

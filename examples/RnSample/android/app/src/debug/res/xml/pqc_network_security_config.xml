@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEBUG builds only. Shadows pqc-mobile-client's
+     @xml/pqc_network_security_config: once any network security config is
+     set, Android ignores android:usesCleartextTraffic, which would cut this
+     debug build off from Metro (http://10.0.2.2:8081). Permitting cleartext
+     here also covers the CRL hosts. Release builds use the library's file,
+     which allows cleartext only to CRL distribution hosts.
+     See docs/android.md section 17. -->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,6 +1,6 @@
 //! pqc_client — Post-Quantum TLS HTTPS client for React Native (iOS + Android).
 //!
-//! Wraps `reqwest` + `rustls` + `rustls-post-quantum` + `aws-lc-rs` and exposes
+//! Wraps `reqwest` + `rustls` (aws-lc-rs provider, PQ-first) and exposes
 //! a small async API through UniFFI. Consumers call this from Kotlin (Android
 //! OkHttp Interceptor) and Swift (iOS URLProtocol) — see ../docs/ for the
 //! integration patterns.

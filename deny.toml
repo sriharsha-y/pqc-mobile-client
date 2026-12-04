@@ -66,7 +66,7 @@ wildcards = "deny"
 # Always deny crates known to be problematic.
 deny = [
     # OpenSSL with native-tls would defeat the purpose of pinning to
-    # rustls-post-quantum. Belt and suspenders.
+    # rustls + aws-lc-rs for the PQ hybrid. Belt and suspenders.
     { name = "openssl-sys" },
     { name = "native-tls" },
 ]

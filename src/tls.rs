@@ -9,8 +9,8 @@ use crate::pinning::{decode_domain_pins, PinningVerifier};
 
 /// Build a rustls `ClientConfig` for the PQC hybrid handshake.
 ///
-/// - Always uses `rustls_post_quantum::provider()`, which prepends
-///   `X25519MLKEM768` to the default group list (so the `ClientHello` carries
+/// - Always uses rustls's aws-lc-rs provider ([`pq_crypto_provider`]), whose
+///   group list starts with `X25519MLKEM768` (so the `ClientHello` carries
 ///   both `X25519MLKEM768` and classical `X25519` key_shares; a PQ-capable
 ///   peer negotiates the hybrid, anything else falls back to classical). There
 ///   is deliberately no switch to turn this off — see `PqcConfig`.
@@ -22,7 +22,7 @@ use crate::pinning::{decode_domain_pins, PinningVerifier};
 ///   `PinningVerifier` that additionally enforces a per-host SPKI pin from the
 ///   chain (hosts with no matching entry stay unpinned).
 pub fn build_tls_config(cfg: &PqcConfig) -> Result<ClientConfig, PqcError> {
-    let provider = Arc::new(rustls_post_quantum::provider());
+    let provider = Arc::new(pq_crypto_provider());
 
     // builder_with_provider consumes the provider, but the pinning branch
     // also needs it to share the same crypto stack. Arc::clone is a
@@ -64,4 +64,36 @@ pub fn build_tls_config(cfg: &PqcConfig) -> Result<ClientConfig, PqcError> {
     let mut tls = tls;
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(tls)
+}
+
+/// The crypto provider every client uses: rustls's aws-lc-rs provider. Since
+/// rustls 0.23.48 its key-exchange groups are, in order, `X25519MLKEM768`,
+/// `secp384r1`, `X25519`, `secp256r1` — PQ hybrid first, independent of crate
+/// features. The `pq_group_is_first_preference` test pins that ordering so a
+/// future rustls change that demotes the hybrid fails CI instead of silently
+/// shipping classical-first handshakes.
+pub fn pq_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pq_crypto_provider;
+    use rustls::NamedGroup;
+
+    #[test]
+    fn pq_group_is_first_preference() {
+        let groups: Vec<NamedGroup> = pq_crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        assert_eq!(
+            groups.first(),
+            Some(&NamedGroup::X25519MLKEM768),
+            "X25519MLKEM768 must be the first-preference group, got {groups:?}"
+        );
+        // Classical fallbacks must still be offered, or non-PQ servers break.
+        assert!(groups.contains(&NamedGroup::X25519), "got {groups:?}");
+    }
 }

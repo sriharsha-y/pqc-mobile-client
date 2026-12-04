@@ -670,6 +670,11 @@ impl StreamingCacheManager for PqcStreamingCacheManager {
         }
         if let Some(disk) = &self.disk {
             let removed = remove_entry(disk, cache_key).await;
+            // `fetch_update` is deprecated from Rust 1.99 (renamed
+            // `try_update`, stable since 1.95). Keep it while the MSRV
+            // (`rust-version` in Cargo.toml) is below 1.95; switch when the
+            // MSRV is raised.
+            #[allow(deprecated)]
             disk.bytes
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
                     Some(v.saturating_sub(removed))

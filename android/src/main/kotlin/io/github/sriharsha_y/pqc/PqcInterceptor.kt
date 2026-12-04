@@ -18,7 +18,7 @@ import java.util.concurrent.Executors
 
 /**
  * OkHttp [Interceptor] that routes calls through the Rust [PqcHttpClient]
- * so the handshake uses rustls + rustls-post-quantum (X25519MLKEM768)
+ * so the handshake uses rustls + aws-lc-rs (X25519MLKEM768 first)
  * instead of OkHttp's TLS stack. Subclass and override [makeConfig],
  * [shouldIntercept], or [onSkip] to customise.
  *
