@@ -126,14 +126,16 @@ impl PqcHttpClient {
             builder = builder.user_agent(ua.clone());
         }
 
-        // DNS resolver — opt-in hickory for Happy Eyeballs (v4/v6 race).
-        // System is the default and matches today's behavior; we only flip
-        // hickory_dns on when explicitly requested, because it bypasses
-        // Android Private DNS. The hickory-dns reqwest feature is always
-        // compiled in (small cost) so the runtime toggle is real.
-        if matches!(config.dns_resolver, Some(DnsResolver::Hickory)) {
-            builder = builder.hickory_dns(true);
-        }
+        // DNS resolver — opt-in hickory for Happy Eyeballs (v4/v6 race);
+        // System (getaddrinfo) otherwise.
+        //
+        // Set EXPLICITLY in both directions: reqwest turns hickory ON by
+        // default whenever its `hickory-dns` feature is compiled in (which it
+        // always is here, so the runtime toggle is real). Only ever calling
+        // `hickory_dns(true)` therefore made hickory the de-facto default
+        // (v0.10.0 to v0.12.0), which bypasses Android Private DNS and, on an
+        // app without ACCESS_NETWORK_STATE, falls back to Google Public DNS.
+        builder = builder.hickory_dns(matches!(config.dns_resolver, Some(DnsResolver::Hickory)));
 
         // Optional debug proxy so tools like Charles/Burp can see Rust-stack
         // traffic. reqwest coerces a bare host:port to http://; only an
