@@ -614,10 +614,11 @@ impl PqcHttpClient {
 /// # Lifecycle
 ///
 /// The connection and the inflight semaphore permits live inside
-/// this object. `cancel()` releases the permits synchronously — a
-/// foreign wrapper that outlives the body close (Android Kotlin
-/// Cleaner) does NOT stall the per-host gate; `Drop` is the natural
-/// fallback when `cancel()` wasn't issued.
+/// this object. Reading the body to the end (`read_chunk` returning
+/// `None`, or `bytes` returning), a body error, or `cancel()` releases
+/// the permits immediately — a foreign wrapper that outlives the body
+/// (Android Kotlin Cleaner) does NOT stall the gates; `Drop` is the
+/// fallback for a response abandoned before its body was read.
 ///
 /// # Cancellation note
 ///
@@ -741,7 +742,7 @@ impl PqcResponse {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         // Eagerly release the inflight permits — Drop is GC-paced on Android.
-        let _ = self.permits.lock().expect("permits mutex poisoned").take();
+        self.release_permits();
         // If no reader holds the body mutex right now, drop the
         // response immediately so the connection returns to the pool.
         // If a reader IS holding it, try_lock fails — the reader will
@@ -750,6 +751,21 @@ impl PqcResponse {
         if let Ok(mut guard) = self.body.try_lock() {
             *guard = None;
         }
+    }
+}
+
+impl PqcResponse {
+    /// Give back the global and per-host in-flight permits. Called on every
+    /// terminal path (EOF, body error, `bytes()` done, `cancel()`), so the
+    /// next queued request can start even while the caller still holds this
+    /// object. Idempotent: the permits are `take()`n once; `Drop` remains
+    /// the fallback. A poisoned lock (a panic while held) still releases.
+    fn release_permits(&self) {
+        let mut permits = self
+            .permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        permits.take();
     }
 }
 
@@ -782,12 +798,16 @@ impl PqcResponse {
             Ok(None) => {
                 // EOF — drop the live response so the connection
                 // returns to the pool promptly instead of waiting for
-                // the PqcResponse to be dropped.
+                // the PqcResponse to be dropped, and free the in-flight
+                // slots: the request is over (OkHttp likewise ends a
+                // call when its body is exhausted).
                 *guard = None;
+                self.release_permits();
                 Ok(None)
             }
             Err(e) => {
                 *guard = None;
+                self.release_permits();
                 Err(map_midbody_err(e))
             }
         }
@@ -808,6 +828,10 @@ impl PqcResponse {
             None => return Ok(Vec::new()),
         };
         let result = resp.bytes().await;
+        // The body is fully read (or failed): the request is over, so free
+        // its in-flight slots now rather than when the caller drops this
+        // object (GC-paced on Android).
+        self.release_permits();
         if self.cancelled.load(Ordering::Acquire) {
             return Ok(Vec::new());
         }

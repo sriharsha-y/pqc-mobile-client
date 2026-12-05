@@ -319,6 +319,49 @@ async fn cancel_releases_inflight_permits_under_ffi_holder_pattern() {
         .expect("permit starvation: cap=2 + FFI-holder pattern deadlocked the 3rd request");
 }
 
+/// Issue #58: reading a body to the end must give the in-flight permits
+/// back, even when the caller keeps the response object (Kotlin releases
+/// it only when the GC runs). Cap=1 per host, three sequential requests,
+/// each fully read and kept, never cancelled: if the permit stays with the
+/// finished response, the 2nd `request()` waits forever.
+async fn assert_consumed_responses_release_permits(read_with_chunks: bool) {
+    let mut cfg = default_test_config();
+    cfg.max_inflight_per_host = Some(1);
+    cfg.max_inflight_total = Some(1);
+    let client = PqcHttpClient::new(cfg).expect("client should construct");
+
+    let work = async {
+        let mut held: Vec<Arc<PqcResponse>> = Vec::new();
+        for _ in 0..3u32 {
+            let resp = request_resilient(
+                &client,
+                get("https://pq.cloudflareresearch.com/cdn-cgi/trace"),
+            )
+            .await;
+            if read_with_chunks {
+                while resp.read_chunk().await.expect("chunk read").is_some() {}
+            } else {
+                resp.bytes().await.expect("body drain");
+            }
+            held.push(resp);
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), work)
+        .await
+        .expect("permit starvation: a fully read response kept its in-flight permit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_releases_inflight_permits_while_response_is_held() {
+    assert_consumed_responses_release_permits(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_chunk_eof_releases_inflight_permits_while_response_is_held() {
+    assert_consumed_responses_release_permits(true).await;
+}
+
 /// Test-only `BodyProvider` that yields pre-staged chunks. Lets us
 /// drive the streaming-upload code path without a real file source.
 struct VecBodyProvider {
