@@ -57,6 +57,12 @@ pub struct PqcHttpClient {
     // reach the same store. None when caching is off.
     #[cfg(feature = "cache")]
     cache_manager: Option<crate::cache::PqcStreamingCacheManager>,
+    /// The TLS session store, which records each handshake's key-exchange
+    /// group for `PqcResponse` (see `tls::KxRecorder`).
+    kx_recorder: Arc<crate::tls::KxRecorder>,
+    /// `PqcConfig.require_post_quantum`: turns a refused handshake into
+    /// `PqUnavailable` (see `is_pq_refusal`).
+    pq_required: bool,
 }
 
 #[uniffi::export]
@@ -65,11 +71,15 @@ impl PqcHttpClient {
     /// e.g. malformed base64 in pinned_domains — as a typed error.
     #[uniffi::constructor]
     pub fn new(config: PqcConfig) -> Result<Self, PqcError> {
-        let tls = build_tls_config(&config)?;
+        let kx_recorder = Arc::new(crate::tls::KxRecorder::default());
+        let tls = build_tls_config(&config, kx_recorder.clone())?;
 
         let mut builder = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .cookie_store(config.enable_cookies)
+            // Attaches reqwest's TlsInfo (negotiated TLS version) to each
+            // response; see PqcResponse::tls_version.
+            .tls_info(true)
             .gzip(true)
             .brotli(true)
             // Reuse idle connections so a burst doesn't pay a PQ TLS 1.3
@@ -243,6 +253,8 @@ impl PqcHttpClient {
                 global_inflight,
                 per_host_inflight,
                 cache_manager,
+                kx_recorder,
+                pq_required: config.require_post_quantum,
             })
         }
 
@@ -258,9 +270,110 @@ impl PqcHttpClient {
                 default_timeout,
                 global_inflight,
                 per_host_inflight,
+                kx_recorder,
+                pq_required: config.require_post_quantum,
             })
         }
     }
+}
+
+impl PqcHttpClient {
+    /// The key exchange behind a response: its group name and whether that
+    /// group is post-quantum. Both `None` when no connection was used (cache
+    /// hit). TLS 1.2 is never PQ here (the group isn't recorded for it);
+    /// for TLS 1.3 the group is the latest handshake with the final URL's
+    /// host, from the session store.
+    fn key_exchange_of(
+        &self,
+        tls_version: Option<&'static str>,
+        final_url: &str,
+    ) -> (Option<String>, Option<bool>) {
+        match tls_version {
+            None => (None, None),
+            Some(TLS_1_3) => {
+                let group = reqwest::Url::parse(final_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .and_then(|host| self.kx_recorder.group_for(&host));
+                match group {
+                    Some(g) => (
+                        Some(crate::tls::group_name(g)),
+                        Some(crate::tls::is_pq_group(g)),
+                    ),
+                    None => (None, None),
+                }
+            }
+            Some(_) => (None, Some(false)),
+        }
+    }
+}
+
+const TLS_1_3: &str = "TLSv1.3";
+
+/// The negotiated TLS version from reqwest's `TlsInfo` (present because the
+/// client enables `tls_info`), as `"TLSv1.3"` / `"TLSv1.2"`.
+pub(crate) fn tls_version_of(resp: &reqwest::Response) -> Option<&'static str> {
+    use reqwest::tls::Version;
+    let version = resp
+        .extensions()
+        .get::<reqwest::tls::TlsInfo>()?
+        .version()?;
+    if version == Version::TLS_1_3 {
+        Some(TLS_1_3)
+    } else if version == Version::TLS_1_2 {
+        Some("TLSv1.2")
+    } else {
+        None
+    }
+}
+
+/// The handshake failures that, under `require_post_quantum`, mean the
+/// server can't agree a PQ key exchange over TLS 1.3:
+/// - a `handshake_failure` alert: the server found no group in common (what
+///   a classical-only TLS 1.3 server sends; verified against github.com);
+/// - `insufficient_security` / `protocol_version` alerts, the other answers
+///   RFC 8446 allows for "nothing acceptable";
+/// - the server choosing TLS 1.2, which strict mode doesn't offer.
+///
+/// A connection reset before any alert stays `Network`: it can't be told
+/// apart from a network fault.
+pub(crate) fn is_pq_refusal(e: &reqwest::Error) -> bool {
+    use rustls::{AlertDescription as A, Error as R, PeerIncompatible as P};
+    error_chain(e).any(|cause| {
+        matches!(
+            as_rustls_error(cause),
+            Some(
+                R::AlertReceived(
+                    A::HandshakeFailure | A::InsufficientSecurity | A::ProtocolVersion
+                ) | R::PeerIncompatible(P::ServerTlsVersionIsDisabledByOurConfig)
+            )
+        )
+    })
+}
+
+/// `cause` as a `rustls::Error`, also looking inside `io::Error`s. hyper
+/// surfaces a handshake failure as `io::Error(Other, io::Error(InvalidData,
+/// rustls::Error))`, and `io::Error::source()` skips its payload (it returns
+/// the payload's own source), so a plain `source()` walk never reaches the
+/// rustls error. Unwrap the payloads instead, a bounded number of layers.
+fn as_rustls_error<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+    let mut current = cause;
+    for _ in 0..4 {
+        if let Some(rustls_err) = current.downcast_ref::<rustls::Error>() {
+            return Some(rustls_err);
+        }
+        current = current.downcast_ref::<std::io::Error>()?.get_ref()?;
+    }
+    None
+}
+
+/// `e` and its `source()` chain.
+fn error_chain<'a>(
+    e: &'a reqwest::Error,
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |err| {
+        err.source()
+    })
 }
 
 // `async_runtime = "tokio"` makes UniFFI drive these exports on a real tokio
@@ -377,14 +490,25 @@ impl PqcHttpClient {
         // layer loses it (see `cache::capture_response_url`), so the cached
         // arm reads the middleware-filled slot, falling back to the request
         // URL on a cache hit (no redirect re-resolution happens there).
-        let (resp, final_url) = match &self.inner {
+        //
+        // The TLS version comes along the same way (None on a cache hit,
+        // where no connection was used).
+        let (resp, final_url, tls_version) = match &self.inner {
             HttpBackend::Plain(c) => {
                 let resp = build_request!(c.request(method, &req.url))
                     .send()
                     .await
-                    .map_err(|e| map_reqwest_err(&e))?;
+                    .map_err(|e| {
+                        if self.pq_required && is_pq_refusal(&e) {
+                            log_failure_chain(|| error_chain(&e));
+                            PqcError::PqUnavailable
+                        } else {
+                            map_reqwest_err(&e)
+                        }
+                    })?;
                 let final_url = resp.url().to_string();
-                (resp, final_url)
+                let tls_version = tls_version_of(&resp);
+                (resp, final_url, tls_version)
             }
             #[cfg(feature = "cache")]
             HttpBackend::Cached(c) => {
@@ -394,11 +518,17 @@ impl PqcHttpClient {
                     .await
                     // Prefer the classification made below the cache layer,
                     // where the error was still typed (see RequestSlot).
-                    .map_err(|e| slot.take_error().unwrap_or_else(|| map_middleware_err(e)))?;
+                    .map_err(|e| {
+                        slot.take_error(self.pq_required)
+                            .unwrap_or_else(|| map_middleware_err(e))
+                    })?;
+                let tls_version = slot.take_tls_version();
                 let final_url = slot.take_url().unwrap_or_else(|| req.url.clone());
-                (resp, final_url)
+                (resp, final_url, tls_version)
             }
         };
+
+        let (key_exchange_group, post_quantum) = self.key_exchange_of(tls_version, &final_url);
 
         let status = resp.status().as_u16();
         // Map to the ALPN id the API documents ("h2", "http/1.1"); the
@@ -433,6 +563,9 @@ impl PqcHttpClient {
             final_url,
             headers,
             negotiated_protocol,
+            tls_version: tls_version.map(str::to_owned),
+            key_exchange_group,
+            post_quantum,
             cancelled: AtomicBool::new(false),
             body: tokio::sync::Mutex::new(Some(resp)),
             permits: Mutex::new(Some((_global_permit, _host_permit))),
@@ -500,6 +633,9 @@ pub struct PqcResponse {
     headers: HashMap<String, Vec<String>>,
     final_url: String,
     negotiated_protocol: String,
+    tls_version: Option<String>,
+    key_exchange_group: Option<String>,
+    post_quantum: Option<bool>,
     /// Set by `cancel()`. Read by `read_chunk` / `bytes` before AND
     /// after the chunk await so a cancel that races a mid-flight read
     /// is observed at the next await point: the in-flight chunk
@@ -564,6 +700,31 @@ impl PqcResponse {
     /// branch on this.
     pub fn negotiated_protocol(&self) -> String {
         self.negotiated_protocol.clone()
+    }
+
+    /// The TLS version of the connection this response came over:
+    /// `"TLSv1.3"` or `"TLSv1.2"`. `None` for a response served from the
+    /// cache.
+    pub fn tls_version(&self) -> Option<String> {
+        self.tls_version.clone()
+    }
+
+    /// The key exchange the TLS handshake used, by IANA name, e.g.
+    /// `"X25519MLKEM768"` (post-quantum hybrid) or `"x25519"` (classical).
+    /// `None` for a cache hit, and for TLS 1.2, where it isn't recorded.
+    /// It is the group of the latest handshake with this response's host,
+    /// which is this connection's except when several connections to the
+    /// same host negotiated differently.
+    pub fn key_exchange_group(&self) -> Option<String> {
+        self.key_exchange_group.clone()
+    }
+
+    /// Whether the connection used a post-quantum key exchange: `Some(true)`
+    /// for a PQ group, `Some(false)` for a classical one or TLS 1.2, `None`
+    /// when unknown (cache hit). With `require_post_quantum` this is always
+    /// `Some(true)` or `None`.
+    pub fn is_post_quantum(&self) -> Option<bool> {
+        self.post_quantum
     }
 
     /// Abort the body stream and release the underlying connection.
@@ -693,7 +854,7 @@ fn classify_err_chain<'a>(
     chain: impl Iterator<Item = &'a (dyn std::error::Error + 'static)>,
 ) -> PqcError {
     for cause in chain {
-        if let Some(rustls_err) = cause.downcast_ref::<rustls::Error>() {
+        if let Some(rustls_err) = as_rustls_error(cause) {
             return classify_rustls_error(rustls_err);
         }
         if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
@@ -800,7 +961,7 @@ pub(crate) fn map_reqwest_err(e: &reqwest::Error) -> PqcError {
 
     // Pass 1: typed downcast. `rustls::Error` is the authoritative shape.
     for err in chain() {
-        if let Some(rustls_err) = err.downcast_ref::<rustls::Error>() {
+        if let Some(rustls_err) = as_rustls_error(err) {
             return classify_rustls_error(rustls_err);
         }
     }
@@ -1089,6 +1250,25 @@ mod tests {
         );
     }
 
+    /// hyper wraps a handshake failure in two `io::Error` layers whose
+    /// `source()` skips the payload; the rustls error must still be found.
+    #[test]
+    fn rustls_error_found_inside_nested_io_errors() {
+        let rustls_err = rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure);
+        let inner = std::io::Error::new(std::io::ErrorKind::InvalidData, rustls_err.clone());
+        let outer = std::io::Error::other(inner);
+        assert!(
+            std::error::Error::source(&outer).is_none(),
+            "premise: io::Error::source() hides the payload"
+        );
+        assert_eq!(crate::client::as_rustls_error(&outer), Some(&rustls_err));
+        assert_eq!(
+            crate::client::as_rustls_error(&std::io::Error::other("plain")),
+            None,
+            "a non-rustls io::Error has no rustls cause"
+        );
+    }
+
     /// Guard the pinning marker substring against drift (a rename would
     /// silently downgrade PinningFailure to Network).
     #[test]
@@ -1253,6 +1433,7 @@ mod tests {
             cache_dir: None,
             max_cache_bytes: None,
             max_memory_cache_bytes: None,
+            require_post_quantum: false,
         }
     }
 

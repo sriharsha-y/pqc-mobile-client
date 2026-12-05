@@ -69,7 +69,7 @@ The app reads the **server's** report of the negotiated key exchange, which is a
 - This works because `https://pq.cloudflareresearch.com/cdn-cgi/trace` (any Cloudflare-served host exposes `/cdn-cgi/trace`) returns the key exchange the edge actually negotiated for *that* connection, in the response body.
 - On the wire: USB-tether the device, capture with Wireshark, filter `tls.handshake.type == 1`, inspect `key_share` extension for group `0x11EC` (IANA codepoint for `X25519MLKEM768`).
 
-> **Why not a client-side header?** The negotiated group is a property of the TLS *connection*, not the request; the Rust core can only observe it via a process-global side-channel that races under concurrent requests. The server's `kex=` avoids that entirely. For an arbitrary backend with no trace endpoint, use server-side TLS observability (Cloudflare DataStream, AWS CloudTrail `tlsDetails.keyExchange`, etc.).
+> **Why not a client-side value?** `fetch` here goes through the OkHttp interceptor / `URLProtocol`, which don't pass the handshake details back to JS. Native code calling `PqcHttpClient` directly can read `keyExchangeGroup()` / `isPostQuantum()` on each response (see docs §9). For an arbitrary backend with no trace endpoint, use server-side TLS observability (Cloudflare DataStream, AWS CloudTrail `tlsDetails.keyExchange`, etc.).
 
 ## Limitations
 

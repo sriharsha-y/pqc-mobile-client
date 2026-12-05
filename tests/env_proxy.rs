@@ -31,6 +31,7 @@ fn config() -> PqcConfig {
         cache_dir: None,
         max_cache_bytes: None,
         max_memory_cache_bytes: None,
+        require_post_quantum: false,
     }
 }
 

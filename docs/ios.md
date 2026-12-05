@@ -120,7 +120,7 @@ That is the entire URLProtocol — no `startLoading`/`stopLoading`/body-drain/me
 
 - strips any inbound `Cookie:` header so the Rust client's jar is the only source of truth (URLSession's behaviour with custom URLProtocols is undocumented; this makes it deterministic);
 - emits `cacheStoragePolicy: .notAllowed` so `URLCache` cannot participate (Rust client's RFC 9111 cache is the single cache);
-- maps `PqcError.PinningFailure`/`TrustVerification` to `URLError.serverCertificateUntrusted`, `Timeout` to `URLError.timedOut`, etc. — override `mapError(_:)` to customise.
+- maps `PqcError.PinningFailure`/`TrustVerification` to `URLError.serverCertificateUntrusted`, `Tls`/`PqUnavailable` to `URLError.secureConnectionFailed`, `Timeout` to `URLError.timedOut`, etc. — override `mapError(_:)` to customise.
 
 ### Registration — native app
 
@@ -312,6 +312,8 @@ The UniFFI-generated classes (`PqcHttpClient`, `PqcResponse`, `PqcConfig`, `Body
 
 Covered in §3 — the bundled `registerIfNeeded(into:)` helper no-ops on iOS 26+ where `URLSession` already negotiates `X25519MLKEM768` natively.
 
+What native `URLSession` does **not** give you on iOS 26: a way to require post-quantum (it falls back to classical silently), to read which key exchange a request used, or to apply this library's SPKI pins. Apple documents no API for any of them. If you need `requirePostQuantum`, `isPostQuantum()` or pinning on iOS 26+, register unconditionally with `register(into:)` (or use the client directly) instead of `registerIfNeeded(into:)`.
+
 ## 8. Export compliance
 
 Bundling Rust crypto promotes the app from "uses-OS-encryption-only" (exempt) to "uses non-exempt encryption":
@@ -323,7 +325,16 @@ Bundling Rust crypto promotes the app from "uses-OS-encryption-only" (exempt) to
 
 ## 9. Verification
 
-Debug-build sanity check. `PqcResponse` deliberately does not expose the negotiated key-exchange group (it is a per-connection property the client can only observe via a racy process-global). Confirm it from the **server's** report instead: Cloudflare's `/cdn-cgi/trace` returns a `kex=` line.
+Every network response reports the TLS handshake it came over:
+
+```swift
+let resp = try await client.request(req: /* … */)
+resp.tlsVersion()          // "TLSv1.3" (nil for a cache hit)
+resp.keyExchangeGroup()    // "X25519MLKEM768", or "x25519" if the server fell back
+resp.isPostQuantum()       // true / false; nil for a cache hit
+```
+
+The group is the latest handshake with that host, which is the connection's own unless several connections to the host negotiated differently. To cross-check from the **server's** side, Cloudflare's `/cdn-cgi/trace` reports it as the `kex=` line:
 
 ```swift
 Task {
@@ -340,6 +351,10 @@ Task {
     // kex == "X25519MLKEM768" → post-quantum; "X25519" → classical.
 }
 ```
+
+### Strict post-quantum mode (`requirePostQuantum`)
+
+By default the client offers `X25519MLKEM768` first and falls back to classical `X25519` when a server can't do post-quantum, so nothing breaks. Set `requirePostQuantum: true` to refuse that fallback: the client then speaks TLS 1.3 only, offers only post-quantum key exchanges (`X25519MLKEM768`, `SecP256r1MLKEM768`, `MLKEM1024`), and a server without one fails with `PqcError.PqUnavailable` before any request data is sent. It applies to every host the client talks to, redirect targets included; for strict-only-for-some-hosts, create a second `PqcHttpClient` for those hosts. Only the key exchange is post-quantum: certificates are still RSA/ECDSA, verified by the OS.
 
 For production verification use Wireshark with `rvictl` USB tethering — filter `tls.handshake.type == 1` and inspect the `key_share` extension for group `0x11EC`. ClientHello is unencrypted; no decryption needed.
 

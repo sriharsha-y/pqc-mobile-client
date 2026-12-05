@@ -166,7 +166,8 @@ The same Rust core ships to every consumer; only the integration glue at the cal
 | Timeouts (connect / total) | ✅ Separated so connect fails fast on cell handover |
 | Connection pooling | ✅ |
 | All HTTP methods | ✅ GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS |
-| ALPN reported on `PqcResponse` | ✅ `negotiatedProtocol()` per request (confirm the KEX **group** server-side via `/cdn-cgi/trace` `kex=`) |
+| Handshake reported on `PqcResponse` | ✅ `negotiatedProtocol()` (ALPN), `tlsVersion()`, `keyExchangeGroup()`, `isPostQuantum()` per request |
+| Strict post-quantum mode | ✅ Opt-in `requirePostQuantum`: TLS 1.3 + PQ key exchange only, else `PqUnavailable` |
 | Streaming response bodies | ✅ `PqcResponse.readChunk()` / `bytes()` — like OkHttp `ResponseBody.source()` / URLSession `bytes(for:)` |
 | Streaming upload bodies (`BodyProvider`) | ✅ Bridge OkHttp `RequestBody.writeTo()` / URLSession `httpBodyStream` chunk-by-chunk — never buffers full upload |
 | Android GMS + non-GMS, iOS 13–18, iOS 26+ | ✅ (on iOS 26+ defer to native `URLSession` via `#available`) |

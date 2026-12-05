@@ -38,6 +38,7 @@ fn default_test_config() -> PqcConfig {
         cache_dir: None,
         max_cache_bytes: None,
         max_memory_cache_bytes: None,
+        require_post_quantum: false,
     }
 }
 
@@ -87,7 +88,8 @@ async fn pq_handshake_cloudflare() {
     let client = PqcHttpClient::new(default_test_config())
         .expect("client construction should succeed with empty pin list");
     // /cdn-cgi/trace returns the key exchange the edge negotiated, in
-    // the body — server-authoritative, no client-side global involved.
+    // the body — server-authoritative; the client's report is checked
+    // against it below.
     let resp = request_resilient(
         &client,
         get("https://pq.cloudflareresearch.com/cdn-cgi/trace"),
@@ -104,6 +106,14 @@ async fn pq_handshake_cloudflare() {
         kex, "X25519MLKEM768",
         "Cloudflare should negotiate X25519MLKEM768 when the client offers it"
     );
+    // The client's own report must agree with the server's.
+    assert_eq!(resp.tls_version().as_deref(), Some("TLSv1.3"));
+    assert_eq!(
+        resp.key_exchange_group().as_deref(),
+        Some(kex.as_str()),
+        "client-reported group must match the server's kex="
+    );
+    assert_eq!(resp.is_post_quantum(), Some(true));
     // No redirect on /cdn-cgi/trace, so final_url should echo the request URL.
     assert_eq!(
         final_url, "https://pq.cloudflareresearch.com/cdn-cgi/trace",
@@ -545,4 +555,96 @@ async fn cross_origin_redirect_drops_credentials_and_referer() {
             "{leaked} reached the redirect target: {body}"
         );
     }
+}
+
+/// Hosts that (as of 2026-12-05) only do classical key exchange over TLS
+/// 1.3, verified with `openssl s_client -groups X25519MLKEM768:...` (alert
+/// 40). They will add PQ eventually; the tests below skip a host that has,
+/// and fail only once none is left, asking for this list to be refreshed.
+const CLASSICAL_ONLY_HOSTS: [&str; 3] = [
+    "https://github.com/",
+    "https://api.github.com/",
+    "https://www.wikipedia.org/",
+];
+
+fn strict_config() -> PqcConfig {
+    PqcConfig {
+        require_post_quantum: true,
+        ..default_test_config()
+    }
+}
+
+/// Strict mode still works against a PQ server, and says so.
+#[tokio::test]
+async fn strict_mode_negotiates_pq() {
+    let client = PqcHttpClient::new(strict_config()).expect("client should construct");
+    let resp = request_resilient(
+        &client,
+        get("https://pq.cloudflareresearch.com/cdn-cgi/trace"),
+    )
+    .await;
+    assert_eq!(resp.tls_version().as_deref(), Some("TLSv1.3"));
+    assert_eq!(resp.is_post_quantum(), Some(true));
+    let body = String::from_utf8(resp.bytes().await.expect("body drain")).expect("utf-8");
+    assert_eq!(parse_kex(&body).as_deref(), Some("X25519MLKEM768"));
+}
+
+/// Strict mode refuses a classical-only server with PqUnavailable, while
+/// the default mode connects to the same server and reports the classical
+/// group it fell back to.
+#[tokio::test]
+async fn strict_mode_refuses_classical_server_and_default_reports_fallback() {
+    let strict = PqcHttpClient::new(strict_config()).expect("client should construct");
+    let relaxed = PqcHttpClient::new(default_test_config()).expect("client should construct");
+    let mut outcomes = Vec::new();
+    for url in CLASSICAL_ONLY_HOSTS {
+        // Network blips (resets before TLS) are retried; anything else is
+        // the answer.
+        let mut result = Err(PqcError::Network);
+        for _ in 0..3 {
+            result = strict.request(get(url)).await;
+            if !matches!(result, Err(PqcError::Network)) {
+                break;
+            }
+        }
+        match result {
+            Err(PqcError::PqUnavailable) => {
+                // The cached backend classifies below the cache layer; it
+                // must reach the same verdict. (Run with --features cache.)
+                #[cfg(feature = "cache")]
+                {
+                    let dir = tempfile::tempdir().unwrap();
+                    let cached = PqcHttpClient::new(PqcConfig {
+                        enable_cache: true,
+                        cache_dir: Some(dir.path().to_string_lossy().into_owned()),
+                        ..strict_config()
+                    })
+                    .expect("cached client should construct");
+                    let cached_result = cached.request(get(url)).await;
+                    assert!(
+                        matches!(cached_result, Err(PqcError::PqUnavailable)),
+                        "{url}: cached backend got {:?}",
+                        cached_result.map(|r| r.status())
+                    );
+                }
+                let resp = request_resilient(&relaxed, get(url)).await;
+                assert_eq!(resp.tls_version().as_deref(), Some("TLSv1.3"), "{url}");
+                assert_eq!(resp.is_post_quantum(), Some(false), "{url}");
+                let group = resp.key_exchange_group().expect("TLS 1.3 group recorded");
+                assert!(
+                    ["x25519", "secp256r1", "secp384r1"].contains(&group.as_str()),
+                    "{url}: unexpected fallback group {group}"
+                );
+                println!("{url}: strict=PqUnavailable default={group}");
+                return;
+            }
+            Ok(resp) if resp.is_post_quantum() == Some(true) => {
+                outcomes.push(format!("{url}: now supports PQ"));
+            }
+            other => outcomes.push(format!("{url}: {:?}", other.map(|r| r.status()))),
+        }
+    }
+    panic!(
+        "no classical-only host refused strict mode; refresh CLASSICAL_ONLY_HOSTS: {outcomes:?}"
+    );
 }

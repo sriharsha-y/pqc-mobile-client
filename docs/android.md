@@ -263,7 +263,16 @@ Ship as an App Bundle so each device only downloads its ABI's `.so`. `arm64-v8a`
 
 ## 9. Verification
 
-Debug-build verification call. To confirm the negotiated key exchange, read the **server's** report from Cloudflare's `/cdn-cgi/trace` (the `kex=` line) — `PqcResponse` deliberately does not expose the group, because it is a per-connection property the client can only observe via a racy process-global:
+Every network response reports the TLS handshake it came over:
+
+```kotlin
+val resp = pqc.request(/* … */)
+resp.tlsVersion()          // "TLSv1.3" (null for a cache hit)
+resp.keyExchangeGroup()    // "X25519MLKEM768", or "x25519" if the server fell back
+resp.isPostQuantum()       // true / false; null for a cache hit
+```
+
+The group is the latest handshake with that host, which is the connection's own unless several connections to the host negotiated differently. To cross-check from the **server's** side, Cloudflare's `/cdn-cgi/trace` reports it as the `kex=` line:
 
 ```kotlin
 val resp = pqc.request(HttpRequest(
@@ -277,6 +286,10 @@ android.util.Log.i("PQC", "kex=$kex alpn=${resp.negotiatedProtocol()}")
 // kex == "X25519MLKEM768" → post-quantum; "X25519" → classical.
 // `negotiatedProtocol()` is per-request ("h2", "http/1.1").
 ```
+
+### Strict post-quantum mode (`requirePostQuantum`)
+
+By default the client offers `X25519MLKEM768` first and falls back to classical `X25519` when a server can't do post-quantum, so nothing breaks. Set `requirePostQuantum = true` to refuse that fallback: the client then speaks TLS 1.3 only, offers only post-quantum key exchanges (`X25519MLKEM768`, `SecP256r1MLKEM768`, `MLKEM1024`), and a server without one fails with `PqcException.PqUnavailable` before any request data is sent. It applies to every host the client talks to, redirect targets included; for strict-only-for-some-hosts, create a second `PqcHttpClient` for those hosts. Only the key exchange is post-quantum: certificates are still RSA/ECDSA, verified by the OS.
 
 For production verification use Wireshark on a USB-tethered device — filter `tls.handshake.type == 1` and inspect the `key_share` extension for group `0x11EC`. ClientHello is unencrypted; no decryption needed.
 
@@ -519,7 +532,7 @@ The Kotlin-only sugar (`PqcConfig.platformDefault`, default-arg shortcuts, `susp
    }
    ```
    Add `implementation("org.jetbrains.kotlinx:kotlinx-coroutines-jdk8:1.7.x")` once. From Java: `PqcClientJavaBridge.requestAsync(client, req).get()` (blocking) or `.thenApply(...)` (callback). Calling the raw `suspend fun` from Java requires hand-constructing a `Continuation` — possible but error-prone; keep the suspension boundary on the Kotlin side.
-- **`PqcException` is sealed** in Kotlin; Java sees it as a regular exception hierarchy (`PqcException.Network`, `PqcException.Tls`, `PqcException.PinningFailure`, `PqcException.TrustVerification`, `PqcException.Timeout`, `PqcException.InvalidRequest`). Catch the base or the specific subclass.
+- **`PqcException` is sealed** in Kotlin; Java sees it as a regular exception hierarchy (`PqcException.Network`, `PqcException.Tls`, `PqcException.PinningFailure`, `PqcException.TrustVerification`, `PqcException.Timeout`, `PqcException.InvalidRequest`, `PqcException.PqUnavailable`). Catch the base or the specific subclass.
 - **`PqcInterceptor` subclassing from Java** works — it's a Kotlin `open class`. Override `makeConfig(Context)` to return your `PqcConfig`. The interceptor is then added to OkHttp via `OkHttpClient.Builder.addInterceptor(pqcInterceptor)` the same way as in Kotlin.
 - **`BodyProvider` is a Kotlin interface** with two methods (`nextChunk(): ByteArray?` and `cancel(): Unit`); Java implementations are straightforward — implement both.
 

@@ -1356,6 +1356,10 @@ pub struct RequestSlot(Arc<std::sync::Mutex<SlotState>>);
 struct SlotState {
     url: Option<String>,
     error: Option<crate::error::PqcError>,
+    /// The failure was a handshake refusal (`client::is_pq_refusal`), which
+    /// becomes `PqUnavailable` under `require_post_quantum`.
+    pq_refusal: bool,
+    tls_version: Option<&'static str>,
 }
 
 impl RequestSlot {
@@ -1372,20 +1376,34 @@ impl RequestSlot {
     }
 
     /// The typed classification of the transport error, if the request
-    /// failed below the cache layer.
-    pub fn take_error(&self) -> Option<crate::error::PqcError> {
-        self.0.lock().ok().and_then(|mut g| g.error.take())
+    /// failed below the cache layer. `pq_required` turns a handshake
+    /// refusal into `PqUnavailable`, as on the plain backend.
+    pub fn take_error(&self, pq_required: bool) -> Option<crate::error::PqcError> {
+        let mut g = self.0.lock().ok()?;
+        let error = g.error.take()?;
+        if pq_required && g.pq_refusal {
+            return Some(crate::error::PqcError::PqUnavailable);
+        }
+        Some(error)
     }
 
-    fn set_url(&self, url: String) {
+    /// The negotiated TLS version, if the response came from the network
+    /// (empty on a cache HIT, like the URL).
+    pub fn take_tls_version(&self) -> Option<&'static str> {
+        self.0.lock().ok().and_then(|mut g| g.tls_version.take())
+    }
+
+    fn set_response(&self, url: String, tls_version: Option<&'static str>) {
         if let Ok(mut g) = self.0.lock() {
             g.url = Some(url);
+            g.tls_version = tls_version;
         }
     }
 
-    fn set_error(&self, error: crate::error::PqcError) {
+    fn set_error(&self, error: crate::error::PqcError, pq_refusal: bool) {
         if let Ok(mut g) = self.0.lock() {
             g.error = Some(error);
+            g.pq_refusal = pq_refusal;
         }
     }
 }
@@ -1414,11 +1432,14 @@ fn capture_response_url<'a>(
         let res = next.run(req, ext).await;
         if let Some(slot) = slot {
             match &res {
-                Ok(resp) => slot.set_url(resp.url().to_string()),
-                // Classify while the error is still typed; see RequestSlot.
-                Err(reqwest_middleware::Error::Reqwest(e)) => {
-                    slot.set_error(crate::client::map_reqwest_err(e))
+                Ok(resp) => {
+                    slot.set_response(resp.url().to_string(), crate::client::tls_version_of(resp))
                 }
+                // Classify while the error is still typed; see RequestSlot.
+                Err(reqwest_middleware::Error::Reqwest(e)) => slot.set_error(
+                    crate::client::map_reqwest_err(e),
+                    crate::client::is_pq_refusal(e),
+                ),
                 Err(reqwest_middleware::Error::Middleware(_)) => {}
             }
         }
@@ -1488,6 +1509,7 @@ mod tests {
             cache_dir: Some(dir.to_string_lossy().into_owned()),
             max_cache_bytes: Some(1024 * 1024),      // 1 MiB
             max_memory_cache_bytes: Some(64 * 1024), // 64 KiB
+            require_post_quantum: false,
         }
     }
 
@@ -1643,6 +1665,7 @@ mod tests {
             cache_dir: None,
             max_cache_bytes: None,
             max_memory_cache_bytes: Some(0),
+            require_post_quantum: false,
         };
         assert!(PqcStreamingCacheManager::new(&cfg).is_none());
         // Mem-only is still a valid manager.
@@ -1802,6 +1825,7 @@ mod tests {
             cache_dir: None,
             max_cache_bytes: None,
             max_memory_cache_bytes: Some(64 * 1024),
+            require_post_quantum: false,
         };
         let m = PqcStreamingCacheManager::new(&cfg).expect("mem-only manager builds");
         // No disk tier; assert we can still write to the mem tier and

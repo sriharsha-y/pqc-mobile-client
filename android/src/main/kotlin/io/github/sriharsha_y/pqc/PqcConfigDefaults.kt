@@ -13,7 +13,7 @@ import android.os.Build
  * `cookieJar` is bypassed by the chain order anyway. Safe to call from
  * any thread.
  *
- * Mirrors all 15 fields of [PqcConfig]. The Rust-side drift detector in
+ * Mirrors all 16 fields of [PqcConfig]. The Rust-side drift detector in
  * `src/config.rs` compile-errors if a field is added without extending
  * this signature.
  */
@@ -34,6 +34,7 @@ fun PqcConfig.Companion.platformDefault(
     cacheDir: String? = null,
     maxCacheBytes: ULong? = null,
     maxMemoryCacheBytes: ULong? = null,
+    requirePostQuantum: Boolean = false,
 ): PqcConfig = PqcConfig(
     pinnedDomains = pinnedDomains,
     defaultTimeoutMs = defaultTimeoutMs,
@@ -52,6 +53,7 @@ fun PqcConfig.Companion.platformDefault(
     cacheDir = cacheDir,
     maxCacheBytes = maxCacheBytes,
     maxMemoryCacheBytes = maxMemoryCacheBytes,
+    requirePostQuantum = requirePostQuantum,
 )
 
 /**
