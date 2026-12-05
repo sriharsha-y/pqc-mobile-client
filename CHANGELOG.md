@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.14.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.13.0...v0.14.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **client:** requests to http:// URLs, and redirects to non-https URLs, now fail with PqcError.InvalidRequest. The bundled PqcInterceptor and PqcURLProtocol already route only https traffic through the client, so only direct API users requesting http:// URLs are affected.
+
+### Bug Fixes
+
+* **android:** match OkHttp's default timeouts in platformDefault ([5d33fcb](https://github.com/sriharsha-y/pqc-mobile-client/commit/5d33fcb6bbdac96c2bb979f1cf852c30431d9bab))
+* **cache:** keep credentials out of the disk cache; bound memory-only buffering ([fd51a26](https://github.com/sriharsha-y/pqc-mobile-client/commit/fd51a26c4d038b740b3753637c6ed26e3ad94158))
+* **client:** refuse plain HTTP; keep error types on the cached backend ([4efde05](https://github.com/sriharsha-y/pqc-mobile-client/commit/4efde05c03aeeba38c0623adf2985815cbe004b1))
+* **ios:** close the stopLoading race; registerIfNeeded checks macOS 26 ([15d60de](https://github.com/sriharsha-y/pqc-mobile-client/commit/15d60de105e47f0edce911873bdc031c5282c980))
+* **pinning:** require a verified path to intermediate and root pins ([29f5c98](https://github.com/sriharsha-y/pqc-mobile-client/commit/29f5c985793e2c00cd5eb6da2565c73e440f8322))
+
 ## [0.13.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.12.0...v0.13.0) (2026-12-04)
 
 

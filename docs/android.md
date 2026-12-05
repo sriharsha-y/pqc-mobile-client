@@ -48,7 +48,7 @@ The library publishes to Maven Central on every release under the coordinates `i
 
 ```kotlin
 dependencies {
-    implementation("io.github.sriharsha-y:pqc-mobile-client:0.13.0") // x-release-please-version
+    implementation("io.github.sriharsha-y:pqc-mobile-client:0.14.0") // x-release-please-version
 }
 ```
 
