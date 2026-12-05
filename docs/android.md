@@ -379,7 +379,16 @@ val bytes: ULong = client.cacheSizeBytes()  // e.g. to render "Clear cache (1.2 
 
 ### What gets cached
 
-Cacheability is decided by method + status + cache headers — not by extension or `Content-Type`. This is a **private** cache (`shared = false`), so it will cache `Authorization`-bearing responses when their headers permit (same as OkHttp/`URLCache`). Use `Cache-Control: no-store` server-side to keep sensitive endpoints out; `clearCache()` on logout is the backstop.
+Cacheability is decided by method + status + cache headers, not by extension or `Content-Type`. It's a **private** cache (`shared = false`), with one deliberate difference from OkHttp and `URLCache`: **credentialed traffic is never cached.**
+
+- **Credentialed requests bypass the cache entirely:** any request carrying `Authorization`, `Proxy-Authorization` or `Cookie` is neither served from nor written to it.
+- **Cookie-setting responses aren't stored:** any response with `Set-Cookie` stays out of the cache.
+- **Why:** the cache's RFC 9111 policy record keeps the full request and response headers, so a cached authenticated response would put the bearer token or cookie on disk in plaintext. iOS `Cache.db` leaking session tokens is a common pentest finding, and OWASP's guidance is to keep session data out of caches.
+- **Trade-off:** authenticated GETs (e.g. images behind a bearer token) are fetched every time. If you need those cached, cache them yourself, in encrypted storage.
+- **Upgrade cleanup:** the first cache use after upgrading wipes caches written by earlier versions, since they may hold persisted credentials.
+- **Still recommended:** `Cache-Control: no-store` on sensitive endpoints, and `clearCache()` on logout.
+
+**Memory-only caches** (no `cacheDir`) don't store responses without a `Content-Length` (chunked). Buffering an unbounded body to decide cacheability could exhaust memory.
 
 ### Notes / behavior vs. native
 

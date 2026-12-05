@@ -163,10 +163,14 @@ pub struct PqcConfig {
     /// the platform HTTP caches (Android OkHttp `Cache`, iOS `URLCache`):
     /// cacheability is decided by request method + response status + cache
     /// headers (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, …), never by
-    /// file type / `Content-Type`. A private cache (`shared = false`), so it
-    /// honors `no-store`/`no-cache` but — like the native private caches —
-    /// will cache responses to `Authorization`-bearing requests when their
-    /// headers permit; suppress those by having the server send `no-store`.
+    /// file type / `Content-Type`. A private cache (`shared = false`) that
+    /// honors `no-store`/`no-cache`, with one deliberate divergence from the
+    /// native caches: credentialed traffic is never cached. Requests carrying
+    /// `Authorization`, `Proxy-Authorization` or `Cookie` bypass the cache, and
+    /// responses with `Set-Cookie` are not stored, because the persisted cache
+    /// policy would otherwise hold those secrets in plaintext. Caches written
+    /// by earlier versions are wiped once on first use. A memory-only cache
+    /// (`cache_dir = None`) does not store bodies without a `Content-Length`.
     ///
     /// Only effective in builds compiled with the `cache` cargo feature; in a
     /// feature-less build this is a no-op (and `clear_cache`/`cache_size_bytes`

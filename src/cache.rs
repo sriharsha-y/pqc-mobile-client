@@ -107,6 +107,48 @@ const INLINE_BUFFERED_THRESHOLD: u64 = 64 * 1024;
 /// network-to-disk backpressure without OOM risk on mobile.
 const TEE_CHANNEL_DEPTH: usize = 16;
 
+/// Request headers that carry credentials. A request with any of them is
+/// never served from or written to the cache (`CacheMode::NoStore`).
+///
+/// Why: `http-cache-semantics`' `CachePolicy` keeps a full copy of the
+/// request's headers, and this cache serializes that policy to disk, so a
+/// cached response would persist the bearer token / cookie in plaintext in
+/// the app's caches directory. OkHttp writes only `Vary`-named request headers
+/// and iOS `URLCache` routinely leaks tokens via `Cache.db`; neither is a
+/// model to copy for a security-focused client. RFC 9111 lets a private cache
+/// store such responses, but OWASP's guidance is to keep session data out of
+/// caches. Header names here are lowercase; matching is case-insensitive.
+const CREDENTIAL_REQUEST_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
+
+/// Response headers whose presence keeps a response out of the cache, for
+/// the same reason: `CachePolicy` keeps the full response headers too.
+const CREDENTIAL_RESPONSE_HEADERS: [&str; 2] = ["set-cookie", "set-cookie2"];
+
+/// Marker directory recording that this cache directory holds only entries
+/// written under the credential rules above. Entries written by earlier
+/// versions may contain persisted credentials, so a directory without the
+/// marker is wiped once on first use (`ensure_seeded`). A DIRECTORY, not a
+/// file: `cacache::clear` calls `remove_dir_all` on every entry and would
+/// fail on a plain file.
+const CACHE_FORMAT_MARKER: &str = "pqc-cache-format-v2";
+
+/// Whether a request carries credential headers (see
+/// [`CREDENTIAL_REQUEST_HEADERS`]).
+fn request_carries_credentials(headers: &http::HeaderMap) -> bool {
+    CREDENTIAL_REQUEST_HEADERS
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
+/// Whether a response sets cookies (see [`CREDENTIAL_RESPONSE_HEADERS`]).
+fn response_sets_cookie(headers: &http_cache::HttpHeaders) -> bool {
+    headers.iter().any(|(name, _)| {
+        CREDENTIAL_RESPONSE_HEADERS
+            .iter()
+            .any(|blocked| name.eq_ignore_ascii_case(blocked))
+    })
+}
+
 /// Internal per-entry cap on the on-disk tier.
 fn per_entry_disk_cap(disk_total: u64) -> u64 {
     disk_total / ENTRY_CAP_DIVISOR
@@ -256,6 +298,10 @@ impl PqcStreamingCacheManager {
             // written to disk and would be wiped by cacache::clear above
             // either way. store(0) + seeded is the authoritative state.
             disk.bytes.store(0, Ordering::Release);
+            // clear() removed the format marker with everything else; put it
+            // back, or the next process start would wipe entries written
+            // after this clear for no reason.
+            write_format_marker(disk).await;
             disk.seeded.store(true, Ordering::Release);
         }
     }
@@ -626,12 +672,24 @@ impl StreamingCacheManager for PqcStreamingCacheManager {
             return passthrough_response(parts, body);
         }
 
+        // Path A2 — memory-only cache, unknown length (chunked): pass through.
+        // Mem-only caching must collect the whole body before it can check
+        // the per-entry cap, and with no Content-Length there is no bound:
+        // one large chunked response could exhaust the heap. Known lengths
+        // are bounded (hyper enforces Content-Length framing, and Path A
+        // already skipped anything over the cap). Trade-off: chunked
+        // responses aren't memory-cached when there is no disk tier.
+        if self.disk.is_none() && content_len.is_none() {
+            return passthrough_response(parts, body);
+        }
+
         // Path B — small known-length OR no disk tier: buffer.
         //   - small known: tee overhead (channel + spawn) isn't worth it
         //     for a <= 64 KiB JSON; one allocation + sequential write is
         //     simpler and faster.
-        //   - no disk tier: mem-only caching requires the full body in
-        //     memory anyway, so streaming buys nothing.
+        //   - no disk tier (known length, within the mem cap per Path A):
+        //     mem-only caching requires the full body in memory anyway, so
+        //     streaming buys nothing.
         let should_buffer =
             self.disk.is_none() || content_len.is_some_and(|n| n <= INLINE_BUFFERED_THRESHOLD);
         if should_buffer {
@@ -733,6 +791,7 @@ impl PqcStreamingCacheManager {
             if disk.seeded.load(Ordering::Acquire) {
                 return;
             }
+            purge_legacy_entries(disk).await;
             resync_from_disk(disk).await;
             disk.seeded.store(true, Ordering::Release);
         }
@@ -1211,6 +1270,33 @@ fn build_mem_tier(cap: u64) -> Option<moka::future::Cache<String, Arc<Bytes>>> {
 /// `store` overwrites any concurrent `put.fetch_add` racing this scan,
 /// and the lock both serializes resync callers and excludes the puts
 /// that would otherwise be lost.
+/// Wipe a cache directory written by an earlier version (no
+/// [`CACHE_FORMAT_MARKER`]), whose entries may hold persisted credentials,
+/// then mark it. Best-effort: a failure is logged and caching continues.
+async fn purge_legacy_entries(disk: &DiskTier) {
+    let marker = disk.path.join(CACHE_FORMAT_MARKER);
+    if tokio::fs::metadata(&marker).await.is_ok() {
+        return;
+    }
+    let has_entries = std::fs::read_dir(&disk.path)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    if has_entries {
+        log::debug!("pqc cache: purging entries written before the credential rules");
+        if let Err(e) = cacache::clear(&disk.path).await {
+            log::warn!("pqc cache: legacy purge failed: {e}");
+            return;
+        }
+    }
+    write_format_marker(disk).await;
+}
+
+async fn write_format_marker(disk: &DiskTier) {
+    if let Err(e) = tokio::fs::create_dir_all(disk.path.join(CACHE_FORMAT_MARKER)).await {
+        log::warn!("pqc cache: could not write format marker: {e}");
+    }
+}
+
 async fn resync_from_disk(disk: &DiskTier) {
     let path = disk.path.clone();
     let total = tokio::task::spawn_blocking(move || {
@@ -1346,10 +1432,32 @@ pub fn build_cached_client(
     client: reqwest::Client,
     manager: PqcStreamingCacheManager,
 ) -> reqwest_middleware::ClientWithMiddleware {
-    use http_cache::CacheMode;
+    use http_cache::{CacheMode, HttpCacheOptions};
     use http_cache_reqwest::StreamingCache;
+    // Keep credentials out of the persisted cache (see
+    // CREDENTIAL_REQUEST_HEADERS): credentialed requests bypass the cache
+    // entirely, and cookie-setting responses are not stored.
+    let options = HttpCacheOptions {
+        cache_mode_fn: Some(Arc::new(|parts: &http::request::Parts| {
+            if request_carries_credentials(&parts.headers) {
+                CacheMode::NoStore
+            } else {
+                CacheMode::Default
+            }
+        })),
+        response_cache_mode_fn: Some(Arc::new(
+            |_parts: &http::request::Parts, response: &http_cache::HttpResponse| {
+                response_sets_cookie(&response.headers).then_some(CacheMode::NoStore)
+            },
+        )),
+        ..HttpCacheOptions::default()
+    };
     reqwest_middleware::ClientBuilder::new(client)
-        .with(StreamingCache::new(manager, CacheMode::Default))
+        .with(StreamingCache::with_options(
+            manager,
+            CacheMode::Default,
+            options,
+        ))
         // Innermost (after the cache) so it still sees reqwest's real URL.
         .with(capture_response_url)
         .build()
@@ -1400,6 +1508,10 @@ mod tests {
         body: &[u8],
         headers: Vec<(String, Vec<u8>)>,
     ) {
+        // Production writes always go through `put`, which seeds (and runs
+        // the one-time legacy purge) first. This helper writes to cacache
+        // directly, so seed explicitly or the purge would wipe the entry.
+        m.ensure_seeded().await;
         let disk = m.disk.as_ref().expect("disk tier present");
         let now = std::time::SystemTime::UNIX_EPOCH;
         let req = http::Request::get("http://example.test/").body(()).unwrap();
@@ -1446,6 +1558,71 @@ mod tests {
             let _ = frame.into_data();
         }
         out
+    }
+
+    #[test]
+    fn credential_request_headers_are_detected_case_insensitively() {
+        for name in ["Authorization", "proxy-authorization", "COOKIE"] {
+            let mut h = http::HeaderMap::new();
+            h.insert(
+                http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("secret"),
+            );
+            assert!(request_carries_credentials(&h), "{name} not detected");
+        }
+        let mut plain = http::HeaderMap::new();
+        plain.insert("accept", HeaderValue::from_static("*/*"));
+        plain.insert("x-request-id", HeaderValue::from_static("1"));
+        assert!(!request_carries_credentials(&plain));
+    }
+
+    #[test]
+    fn set_cookie_response_is_detected_case_insensitively() {
+        for name in ["Set-Cookie", "set-cookie2"] {
+            let mut h = http_cache::HttpHeaders::new();
+            h.insert(name.to_string(), "sid=1".to_string());
+            assert!(response_sets_cookie(&h), "{name} not detected");
+        }
+        let mut plain = http_cache::HttpHeaders::new();
+        plain.insert("cache-control".to_string(), "max-age=60".to_string());
+        assert!(!response_sets_cookie(&plain));
+    }
+
+    #[tokio::test]
+    async fn legacy_cache_is_purged_once_then_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        // An "old version" cache: an entry and no format marker.
+        cacache::write(dir.path(), "legacy-key", b"old secret-bearing entry")
+            .await
+            .unwrap();
+        let m = PqcStreamingCacheManager::new(&tmp_config(dir.path())).unwrap();
+        m.ensure_seeded().await;
+        assert!(
+            cacache::metadata(dir.path(), "legacy-key")
+                .await
+                .unwrap()
+                .is_none(),
+            "legacy entry must be purged"
+        );
+        assert!(dir.path().join(CACHE_FORMAT_MARKER).is_dir());
+
+        // Entries written under the new rules survive the next process start.
+        write_entry(&m, "new-key", b"fresh").await;
+        let m2 = PqcStreamingCacheManager::new(&tmp_config(dir.path())).unwrap();
+        m2.ensure_seeded().await;
+        assert!(cacache::metadata(dir.path(), "new-key")
+            .await
+            .unwrap()
+            .is_some());
+
+        // clear() must still work with the marker directory present, and
+        // re-create the marker afterwards.
+        m2.clear().await;
+        assert!(dir.path().join(CACHE_FORMAT_MARKER).is_dir());
+        assert!(cacache::metadata(dir.path(), "new-key")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -1634,6 +1811,48 @@ mod tests {
         mem.insert("k".to_string(), Arc::new(Bytes::from_static(b"hello")))
             .await;
         assert_eq!(m.read_mem("k").await.as_deref(), Some(&b"hello"[..]));
+    }
+
+    /// Memory-only cache + unknown-length body must NOT be buffered before
+    /// `put` returns (that collect was unbounded: an OOM vector). The body
+    /// here never ends, so the old code would hang; the fix returns a
+    /// passthrough response at once, which still streams the frames.
+    #[tokio::test]
+    async fn mem_only_cache_does_not_buffer_chunked_body() {
+        use futures_util::StreamExt;
+        use http_body_util::BodyExt;
+        let mut cfg = tmp_config(std::path::Path::new("/unused"));
+        cfg.cache_dir = None;
+        cfg.max_memory_cache_bytes = Some(64 * 1024);
+        let m = PqcStreamingCacheManager::new(&cfg).expect("mem-only manager");
+        assert!(m.disk.is_none());
+
+        let frames: Vec<Result<Frame<Bytes>, std::io::Error>> =
+            vec![Ok(Frame::data(Bytes::from_static(b"first-frame")))];
+        let endless = futures_util::stream::iter(frames).chain(futures_util::stream::pending());
+        let response = http::Response::builder()
+            .status(200)
+            .body(http_body_util::StreamBody::new(endless))
+            .unwrap();
+        let policy = policy_for(&response);
+        let url = Url::parse("http://example.test/").unwrap();
+
+        let put = m.put("chunked".to_string(), response, policy, url, None);
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(2), put)
+            .await
+            .expect("put must not buffer an unbounded body")
+            .expect("put ok");
+        let mut body = resp.into_body();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame())
+            .await
+            .expect("first frame streams through")
+            .expect("a frame")
+            .expect("frame ok");
+        assert_eq!(
+            first.into_data().unwrap(),
+            Bytes::from_static(b"first-frame")
+        );
+        assert!(m.read_mem("chunked").await.is_none(), "must not be cached");
     }
 
     /// Eviction drops oldest entries until the byte counter is back
