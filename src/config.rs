@@ -18,8 +18,10 @@ pub struct CertPin {
     pub include_subdomains: bool,
 
     /// Base64 SHA-256 of a DER SPKI (standard or URL-safe) accepted for this
-    /// host. A connection matches if ANY cert in its chain — leaf or
-    /// intermediate — carries one of these hashes (the leaf must still parse).
+    /// host. A connection matches if the leaf carries one of these hashes, or
+    /// if the leaf verifiably chains (signatures + validity) to a server-sent
+    /// intermediate/root that carries one. Mere presence of a pinned
+    /// certificate in the server's list is not enough. The leaf must parse.
     /// See `src/pinning.rs` for pin-selection guidance (intermediate CA, >= 2
     /// pins, never a public root).
     pub spki_sha256: Vec<String>,

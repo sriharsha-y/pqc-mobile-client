@@ -309,7 +309,9 @@ Each `spkiSha256` is a base64-encoded SHA-256 hash of a certificate's **Subject 
 
 **Pinning is scoped per host.** A connection is pin-checked only against the entries whose `host` matches its SNI (exact, case-insensitive; or any subdomain when `includeSubdomains = true`). **A host with no matching entry is not pinned** — so pinning `api.example.com` never breaks requests to an unpinned CDN on the same client. To disable pinning entirely, pass an empty `pinnedDomains` list — *not* an entry with an empty `spkiSha256`, which is rejected at construction (an empty pin set would silently un-pin its host). IP-literal hosts are never pinned (matching is by hostname only). This mirrors Android's `NetworkSecurityConfig` `<domain>`/`<pin-set>` and Apple's `NSPinnedDomains`.
 
-Within a matched host, a pin matches if **any certificate in the server's chain — leaf or intermediate — has one of that host's SPKI hashes** (the leaf must still parse), the same semantics as OkHttp's `CertificatePinner`.
+Within a matched host, a pin matches when **the leaf has one of that host's SPKI hashes, or the leaf verifiably chains to a certificate in the server's chain that has one**. That's the same semantics as OkHttp's `CertificatePinner`, which pins against a cleaned, validated chain. For an intermediate (or presented root) pin, the library builds the path from the leaf to the pinned certificate, checking each signature and validity period, with that certificate as the only trust anchor. A pinned intermediate that is merely *present* in the server's list doesn't count. Otherwise an attacker holding any OS-trusted certificate for your host could append your public intermediate and pass. Fixed in the release after v0.13.0; earlier versions accepted presence alone, so upgrade if you pin intermediates.
+
+A pinned **root** only matches if the server sends it in its chain, which most servers don't. That's one more reason not to pin roots (see below).
 
 Compute from a live server (use `-showcerts` to also see the intermediate, the 2nd cert in the chain):
 

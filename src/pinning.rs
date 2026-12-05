@@ -2,10 +2,24 @@
 //!
 //! Wraps `rustls-platform-verifier`: the system trust chain validates first
 //! (CT, revocation, MDM roots all apply), then — for hosts that have a pin
-//! entry — we additionally require that at least one cert in the
-//! server-presented chain (leaf OR intermediate) has an SPKI whose SHA-256
-//! matches one of that host's configured pins. Matches OkHttp's
-//! CertificatePinner, Apple NSPinnedDomains, Android NetworkSecurityConfig.
+//! entry — we additionally require that a pinned SPKI (SHA-256) is on a
+//! **verified path** from the leaf:
+//!
+//! - **Leaf pin:** the leaf's SPKI matches. The TLS handshake signature
+//!   (CertificateVerify) already proves the server holds the leaf's key.
+//! - **Intermediate / root pin:** a certificate with a pinned SPKI is in the
+//!   server-sent list **and** the leaf chains to it: path building with that
+//!   certificate as the only trust anchor (signatures, validity, server-auth
+//!   EKU, name constraints) must succeed. Mere *presence* in the list is not
+//!   enough. The TLS Certificate message is only a hint list, and the platform
+//!   verifier builds its own path, ignoring extra certificates. Without this
+//!   check, an attacker holding any platform-trusted certificate for the host
+//!   (e.g. from a user-installed CA on Android) could append the public pinned
+//!   intermediate and pass. This is the bug class of OkHttp CVE-2016-2402,
+//!   which OkHttp fixed by pinning against a cleaned chain.
+//!
+//! Matches OkHttp's CertificatePinner, Apple NSPinnedDomains, Android
+//! NetworkSecurityConfig.
 //!
 //! Pinning is **scoped per host**: a connection is pin-checked only against the
 //! entries whose `host` matches its SNI hostname (exact, ASCII
@@ -17,6 +31,7 @@
 //! Two safeguards (when a host IS pinned):
 //! 1. The leaf MUST parse — a chain whose end-entity we can't read is
 //!    rejected, so a malformed leaf can't be skipped for an intermediate match.
+//!    Intermediate/root pins additionally require the verified path above.
 //! 2. Pin the right thing: NEVER a public root (every cert it issues would
 //!    satisfy the pin). Pin the issuing intermediate (leaf rotates freely) or
 //!    the leaf plus a backup; always keep >= 2 pins (OWASP Pinning Cheat Sheet).
@@ -42,8 +57,11 @@
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::verify_server_cert_signed_by_trust_anchor;
+use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{DigitallySignedStruct, SignatureScheme};
+use rustls::server::ParsedCertificate;
+use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 use crate::config::CertPin;
 use crate::error::PqcError;
@@ -91,11 +109,23 @@ impl DomainPins {
 pub struct PinningVerifier {
     inner: Arc<dyn ServerCertVerifier>,
     domains: Vec<DomainPins>,
+    /// Signature algorithms for the intermediate/root-pin path check. Must be
+    /// the client's own CryptoProvider set, so the check accepts exactly what
+    /// the handshake does.
+    supported_algs: WebPkiSupportedAlgorithms,
 }
 
 impl PinningVerifier {
-    pub fn new(inner: Arc<dyn ServerCertVerifier>, domains: Vec<DomainPins>) -> Self {
-        Self { inner, domains }
+    pub fn new(
+        inner: Arc<dyn ServerCertVerifier>,
+        domains: Vec<DomainPins>,
+        supported_algs: WebPkiSupportedAlgorithms,
+    ) -> Self {
+        Self {
+            inner,
+            domains,
+            supported_algs,
+        }
     }
 
     /// Union of pins for every non-expired entry matching `sni_host` (`now_secs`
@@ -115,6 +145,42 @@ impl PinningVerifier {
             })
             .flat_map(|d| d.pins.iter().copied())
             .collect()
+    }
+
+    /// Whether `end_entity` chains to `pinned` through the server-sent
+    /// `intermediates`, with `pinned` as the ONLY trust anchor: webpki path
+    /// building (signatures, validity at `now`, server-auth EKU, name
+    /// constraints; no revocation, which the platform verifier already
+    /// covered). Any failure — including a certificate we can't parse or a
+    /// signature algorithm the provider doesn't support — counts as "does
+    /// not chain", i.e. the pin fails closed.
+    fn leaf_chains_to(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        pinned: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> bool {
+        let Ok(leaf) = ParsedCertificate::try_from(end_entity) else {
+            return false;
+        };
+        let mut anchor = RootCertStore::empty();
+        if anchor.add(pinned.clone()).is_err() {
+            return false;
+        }
+        match verify_server_cert_signed_by_trust_anchor(
+            &leaf,
+            &anchor,
+            intermediates,
+            now,
+            self.supported_algs.all,
+        ) {
+            Ok(()) => true,
+            Err(e) => {
+                log::debug!("pinned certificate present but leaf does not chain to it: {e}");
+                false
+            }
+        }
     }
 }
 
@@ -165,22 +231,37 @@ impl ServerCertVerifier for PinningVerifier {
             )
         })?;
 
-        // Match the leaf OR any intermediate (unparseable intermediates
-        // just can't match).
-        let matched = pins.contains(&leaf_hash)
-            || intermediates
-                .iter()
-                .filter_map(|cert| extract_spki_sha256(cert))
-                .any(|hash| pins.contains(&hash));
+        // Leaf pin: the handshake signature already binds the leaf's key to
+        // this connection, so a match here is sufficient on its own.
+        if pins.contains(&leaf_hash) {
+            return Ok(verified);
+        }
 
-        if !matched {
+        // Intermediate/root pin: candidates are the presented certificates
+        // with a pinned SPKI (unparseable ones just can't match). Each must
+        // be on a verified path from the leaf — see the module doc for why
+        // presence alone is a bypass.
+        let candidates: Vec<&CertificateDer<'_>> = intermediates
+            .iter()
+            .filter(|cert| extract_spki_sha256(cert).is_some_and(|hash| pins.contains(&hash)))
+            .collect();
+        if candidates.is_empty() {
             return Err(rustls::Error::General(
                 "certificate pinning failure: no certificate in the chain matched any configured pin"
                     .to_string(),
             ));
         }
-
-        Ok(verified)
+        if candidates
+            .into_iter()
+            .any(|pinned| self.leaf_chains_to(end_entity, pinned, intermediates, now))
+        {
+            return Ok(verified);
+        }
+        Err(rustls::Error::General(
+            "certificate pinning failure: a pinned certificate is in the chain, but the leaf \
+             does not chain to it"
+                .to_string(),
+        ))
     }
 
     fn verify_tls12_signature(
@@ -395,6 +476,16 @@ mod tests {
         }
     }
 
+    /// A `PinningVerifier` over the always-accepting inner verifier, using
+    /// the same signature algorithms as the production client.
+    fn test_verifier(domains: Vec<DomainPins>) -> PinningVerifier {
+        PinningVerifier::new(
+            Arc::new(AlwaysOkVerifier),
+            domains,
+            crate::tls::pq_crypto_provider().signature_verification_algorithms,
+        )
+    }
+
     fn now() -> UnixTime {
         UnixTime::since_unix_epoch(Duration::from_secs(1_700_000_000))
     }
@@ -428,30 +519,9 @@ mod tests {
     fn leaf_pin_match_accepts() {
         let leaf = make_test_cert();
         let leaf_hash = extract_spki_sha256(&leaf).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("test.local", vec![leaf_hash])],
-        );
+        let v = test_verifier(vec![domain("test.local", vec![leaf_hash])]);
         let result = v.verify_server_cert(&leaf, &[], &name("test.local"), &[], now());
         assert!(result.is_ok(), "matching leaf SPKI should accept the chain");
-    }
-
-    #[test]
-    fn intermediate_pin_match_accepts() {
-        // Pinning the intermediate accepts a chain with a differing leaf —
-        // the rotation-resilient pattern.
-        let leaf = make_test_cert();
-        let intermediate = make_test_cert();
-        let int_hash = extract_spki_sha256(&intermediate).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("test.local", vec![int_hash])],
-        );
-        let result = v.verify_server_cert(&leaf, &[intermediate], &name("test.local"), &[], now());
-        assert!(
-            result.is_ok(),
-            "a pinned intermediate present in the chain should accept"
-        );
     }
 
     #[test]
@@ -459,10 +529,7 @@ mod tests {
         // The core guarantee: a pin matching nothing in the chain rejects.
         let leaf = make_test_cert();
         let intermediate = make_test_cert();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("test.local", vec![[7u8; 32]])],
-        );
+        let v = test_verifier(vec![domain("test.local", vec![[7u8; 32]])]);
         let result = v.verify_server_cert(&leaf, &[intermediate], &name("test.local"), &[], now());
         assert!(
             result.is_err(),
@@ -476,10 +543,7 @@ mod tests {
         let garbage = CertificateDer::from(vec![0u8; 16]);
         let intermediate = make_test_cert();
         let int_hash = extract_spki_sha256(&intermediate).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("test.local", vec![int_hash])],
-        );
+        let v = test_verifier(vec![domain("test.local", vec![int_hash])]);
         let result =
             v.verify_server_cert(&garbage, &[intermediate], &name("test.local"), &[], now());
         assert!(
@@ -491,7 +555,7 @@ mod tests {
     #[test]
     fn empty_pin_list_disables_pinning() {
         let leaf = make_test_cert();
-        let v = PinningVerifier::new(Arc::new(AlwaysOkVerifier), vec![]);
+        let v = test_verifier(vec![]);
         let result = v.verify_server_cert(&leaf, &[], &name("test.local"), &[], now());
         assert!(
             result.is_ok(),
@@ -506,10 +570,7 @@ mod tests {
         let leaf_b = make_test_cert();
         let hash_a = extract_spki_sha256(&leaf_a).unwrap();
         let hash_b = extract_spki_sha256(&leaf_b).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("test.local", vec![hash_a, hash_b])],
-        );
+        let v = test_verifier(vec![domain("test.local", vec![hash_a, hash_b])]);
         assert!(v
             .verify_server_cert(&leaf_a, &[], &name("test.local"), &[], now())
             .is_ok());
@@ -525,10 +586,7 @@ mod tests {
         let leaf_a = make_test_cert();
         let hash_a = extract_spki_sha256(&leaf_a).unwrap();
         let leaf_b = make_test_cert();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("api.bank.com", vec![hash_a])],
-        );
+        let v = test_verifier(vec![domain("api.bank.com", vec![hash_a])]);
         // Host B is not in the pin set → falls through to the inner verifier.
         let result = v.verify_server_cert(&leaf_b, &[], &name("cdn.other.com"), &[], now());
         assert!(
@@ -540,10 +598,7 @@ mod tests {
     #[test]
     fn pinned_host_still_enforced_alongside_unpinned() {
         // Same client, the pinned host must still reject a mismatching chain.
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("api.bank.com", vec![[9u8; 32]])],
-        );
+        let v = test_verifier(vec![domain("api.bank.com", vec![[9u8; 32]])]);
         let leaf = make_test_cert(); // SPKI won't match [9u8; 32]
         let result = v.verify_server_cert(&leaf, &[], &name("api.bank.com"), &[], now());
         assert!(
@@ -559,13 +614,10 @@ mod tests {
         let hash_a = extract_spki_sha256(&leaf_a).unwrap();
         let leaf_b = make_test_cert();
         let hash_b = extract_spki_sha256(&leaf_b).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![
-                domain("a.example.com", vec![hash_a]),
-                domain("b.example.com", vec![hash_b]),
-            ],
-        );
+        let v = test_verifier(vec![
+            domain("a.example.com", vec![hash_a]),
+            domain("b.example.com", vec![hash_b]),
+        ]);
         // Right cert for the right host: accept.
         assert!(v
             .verify_server_cert(&leaf_a, &[], &name("a.example.com"), &[], now())
@@ -586,7 +638,7 @@ mod tests {
             pins: vec![leaf_hash],
             expires_at: None,
         };
-        let v = PinningVerifier::new(Arc::new(AlwaysOkVerifier), vec![entry]);
+        let v = test_verifier(vec![entry]);
 
         // Exact host and any depth of subdomain are pinned (matching chain).
         for host in ["example.com", "a.example.com", "b.a.example.com"] {
@@ -610,10 +662,7 @@ mod tests {
     fn include_subdomains_false_does_not_match_subdomain() {
         let leaf = make_test_cert();
         let leaf_hash = extract_spki_sha256(&leaf).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("example.com", vec![leaf_hash])],
-        );
+        let v = test_verifier(vec![domain("example.com", vec![leaf_hash])]);
         // Subdomain is unpinned when include_subdomains is false → passthrough,
         // even though this leaf's SPKI happens to be the pinned one.
         let other = make_test_cert();
@@ -628,10 +677,7 @@ mod tests {
     fn ip_literal_sni_is_never_pinned() {
         // Pinning is hostname-only; an IP-literal SNI falls through.
         let leaf = make_test_cert();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("example.com", vec![[3u8; 32]])],
-        );
+        let v = test_verifier(vec![domain("example.com", vec![[3u8; 32]])]);
         let result = v.verify_server_cert(&leaf, &[], &name("203.0.113.5"), &[], now());
         assert!(
             result.is_ok(),
@@ -643,10 +689,7 @@ mod tests {
     fn sni_host_matched_case_insensitively() {
         let leaf = make_test_cert();
         let leaf_hash = extract_spki_sha256(&leaf).unwrap();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("api.example.com", vec![leaf_hash])],
-        );
+        let v = test_verifier(vec![domain("api.example.com", vec![leaf_hash])]);
         // rustls lowercases DnsName on construction, but the verifier also
         // lowercases defensively — assert the pin still applies.
         let result = v.verify_server_cert(&leaf, &[], &name("API.EXAMPLE.COM"), &[], now());
@@ -800,10 +843,7 @@ mod tests {
 
         // And it actually enforces against the clean SNI: a mismatching leaf
         // on that host is rejected (proves the entry is live, not skipped).
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain("api.example.com", vec![[1u8; 32]])],
-        );
+        let v = test_verifier(vec![domain("api.example.com", vec![[1u8; 32]])]);
         let other = make_test_cert();
         assert!(v
             .verify_server_cert(&other, &[], &name("api.example.com"), &[], now())
@@ -839,6 +879,179 @@ mod tests {
         assert!(decode_domain_pins(&[]).unwrap().is_empty());
     }
 
+    // ----- Validated-path matching for intermediate / root pins -----
+    //
+    // A pin on a non-leaf certificate must only be satisfied when the leaf
+    // actually chains to that certificate. Merely being *present* in the
+    // server-sent list is not enough: the TLS Certificate message is a hint
+    // list, and an attacker can append any public certificate to it.
+
+    use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa};
+
+    /// A CA with its key, so it can issue certificates.
+    struct TestCa {
+        cert: rcgen::Certificate,
+        key: rcgen::KeyPair,
+    }
+
+    impl TestCa {
+        /// A CA named `name`, self-signed (`issuer = None`) or issued by
+        /// `issuer`.
+        fn new(name: &str, issuer: Option<&TestCa>) -> TestCa {
+            let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name.push(DnType::CommonName, name);
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let key = rcgen::KeyPair::generate().unwrap();
+            let cert = match issuer {
+                None => params.self_signed(&key),
+                Some(i) => params.signed_by(&key, &i.cert, &i.key),
+            }
+            .unwrap();
+            TestCa { cert, key }
+        }
+
+        fn der(&self) -> CertificateDer<'static> {
+            CertificateDer::from(self.cert.der().to_vec())
+        }
+
+        fn spki_hash(&self) -> SpkiHash {
+            extract_spki_sha256(&self.der()).unwrap()
+        }
+
+        /// A server-auth leaf for `host`, issued by this CA.
+        fn issue_leaf(&self, host: &str) -> CertificateDer<'static> {
+            let mut params = CertificateParams::new(vec![host.to_string()]).unwrap();
+            params.distinguished_name.push(DnType::CommonName, host);
+            params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            let key = rcgen::KeyPair::generate().unwrap();
+            CertificateDer::from(
+                params
+                    .signed_by(&key, &self.cert, &self.key)
+                    .unwrap()
+                    .der()
+                    .to_vec(),
+            )
+        }
+    }
+
+    #[test]
+    fn presented_but_unchained_pinned_intermediate_is_rejected() {
+        // The bypass: an attacker holding any platform-trusted certificate
+        // for the host (modelled by the always-accepting inner verifier)
+        // appends the genuine, public pinned intermediate to its chain. The
+        // leaf does NOT chain to it, so the pin must not be satisfied.
+        let root = TestCa::new("Legit Root", None);
+        let pinned = TestCa::new("Legit Pinned Intermediate", Some(&root));
+        let attacker = TestCa::new("Attacker CA", None);
+        let forged_leaf = attacker.issue_leaf("api.bank.com");
+
+        let v = test_verifier(vec![domain("api.bank.com", vec![pinned.spki_hash()])]);
+        let result = v.verify_server_cert(
+            &forged_leaf,
+            &[attacker.der(), pinned.der()],
+            &name("api.bank.com"),
+            &[],
+            now(),
+        );
+        assert!(
+            result.is_err(),
+            "a pinned intermediate the leaf does not chain to must not satisfy the pin"
+        );
+    }
+
+    #[test]
+    fn chained_pinned_intermediate_accepts() {
+        // The legitimate case: the leaf is issued by the pinned intermediate.
+        let root = TestCa::new("Legit Root", None);
+        let pinned = TestCa::new("Legit Pinned Intermediate", Some(&root));
+        let leaf = pinned.issue_leaf("api.bank.com");
+
+        let v = test_verifier(vec![domain("api.bank.com", vec![pinned.spki_hash()])]);
+        let result =
+            v.verify_server_cert(&leaf, &[pinned.der()], &name("api.bank.com"), &[], now());
+        assert!(
+            result.is_ok(),
+            "a leaf issued by the pinned intermediate must be accepted: {result:?}"
+        );
+    }
+
+    #[test]
+    fn pin_above_the_issuing_intermediate_accepts() {
+        // root -> pinned -> issuing -> leaf: pinning a CA two levels up
+        // still works when the whole path is presented and valid.
+        let root = TestCa::new("Legit Root", None);
+        let pinned = TestCa::new("Legit Policy CA", Some(&root));
+        let issuing = TestCa::new("Legit Issuing CA", Some(&pinned));
+        let leaf = issuing.issue_leaf("api.bank.com");
+
+        let v = test_verifier(vec![domain("api.bank.com", vec![pinned.spki_hash()])]);
+        let result = v.verify_server_cert(
+            &leaf,
+            &[issuing.der(), pinned.der()],
+            &name("api.bank.com"),
+            &[],
+            now(),
+        );
+        assert!(result.is_ok(), "multi-level chain to the pin: {result:?}");
+    }
+
+    #[test]
+    fn presented_pinned_root_accepts_only_when_chained() {
+        let root = TestCa::new("Legit Root", None);
+        let issuing = TestCa::new("Legit Issuing CA", Some(&root));
+        let leaf = issuing.issue_leaf("api.bank.com");
+        let v = test_verifier(vec![domain("api.bank.com", vec![root.spki_hash()])]);
+        assert!(
+            v.verify_server_cert(
+                &leaf,
+                &[issuing.der(), root.der()],
+                &name("api.bank.com"),
+                &[],
+                now()
+            )
+            .is_ok(),
+            "leaf chaining to the presented pinned root must be accepted"
+        );
+
+        // Same pinned root appended to an attacker's chain: rejected.
+        let attacker = TestCa::new("Attacker CA", None);
+        let forged = attacker.issue_leaf("api.bank.com");
+        assert!(
+            v.verify_server_cert(
+                &forged,
+                &[attacker.der(), root.der()],
+                &name("api.bank.com"),
+                &[],
+                now()
+            )
+            .is_err(),
+            "pinned root appended to an unrelated chain must be rejected"
+        );
+    }
+
+    #[test]
+    fn pinned_intermediate_failure_is_classified_as_pinning_failure() {
+        // The error must carry the marker client.rs maps to
+        // PqcError::PinningFailure, not a generic TLS error.
+        let pinned = TestCa::new("Legit Pinned Intermediate", None);
+        let attacker = TestCa::new("Attacker CA", None);
+        let forged = attacker.issue_leaf("api.bank.com");
+        let v = test_verifier(vec![domain("api.bank.com", vec![pinned.spki_hash()])]);
+        let err = v
+            .verify_server_cert(
+                &forged,
+                &[attacker.der(), pinned.der()],
+                &name("api.bank.com"),
+                &[],
+                now(),
+            )
+            .expect_err("must be rejected");
+        assert!(
+            err.to_string().contains("pinning failure"),
+            "missing pinning marker: {err}"
+        );
+    }
+
     // ----- Expiration -----
 
     #[test]
@@ -849,10 +1062,7 @@ mod tests {
         // Android <pin-set expiration> / TrustKit kTSKExpirationDate behavior.
         let leaf = make_test_cert(); // SPKI won't match the bogus pin
         let past = now().as_secs() - 1; // already expired at `now()`
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain_exp("api.bank.com", vec![[9u8; 32]], past)],
-        );
+        let v = test_verifier(vec![domain_exp("api.bank.com", vec![[9u8; 32]], past)]);
         assert!(
             v.verify_server_cert(&leaf, &[], &name("api.bank.com"), &[], now())
                 .is_ok(),
@@ -867,10 +1077,7 @@ mod tests {
         // disabled check.
         let leaf = make_test_cert();
         let future = now().as_secs() + 86_400;
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain_exp("api.bank.com", vec![[9u8; 32]], future)],
-        );
+        let v = test_verifier(vec![domain_exp("api.bank.com", vec![[9u8; 32]], future)]);
         assert!(
             v.verify_server_cert(&leaf, &[], &name("api.bank.com"), &[], now())
                 .is_err(),
@@ -884,10 +1091,11 @@ mod tests {
         // ("on that date" per the native configs → now == expires_at expired).
         let leaf = make_test_cert();
         let exactly_now = now().as_secs();
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![domain_exp("api.bank.com", vec![[9u8; 32]], exactly_now)],
-        );
+        let v = test_verifier(vec![domain_exp(
+            "api.bank.com",
+            vec![[9u8; 32]],
+            exactly_now,
+        )]);
         assert!(
             v.verify_server_cert(&leaf, &[], &name("api.bank.com"), &[], now())
                 .is_ok(),
@@ -902,13 +1110,10 @@ mod tests {
         let leaf = make_test_cert(); // matches neither bogus pin
         let past = now().as_secs() - 1;
         let future = now().as_secs() + 86_400;
-        let v = PinningVerifier::new(
-            Arc::new(AlwaysOkVerifier),
-            vec![
-                domain_exp("api.bank.com", vec![[8u8; 32]], past), // expired
-                domain_exp("api.bank.com", vec![[9u8; 32]], future), // live
-            ],
-        );
+        let v = test_verifier(vec![
+            domain_exp("api.bank.com", vec![[8u8; 32]], past), // expired
+            domain_exp("api.bank.com", vec![[9u8; 32]], future), // live
+        ]);
         assert!(
             v.verify_server_cert(&leaf, &[], &name("api.bank.com"), &[], now())
                 .is_err(),
