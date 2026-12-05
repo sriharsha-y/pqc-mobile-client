@@ -146,6 +146,16 @@ impl PqcHttpClient {
                 builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| PqcError::InvalidRequest)?);
         }
 
+        // HTTPS only, for requests AND redirects: reqwest rejects an
+        // `http://` request URL, and refuses to follow any redirect to a
+        // non-https URL whatever the redirect policy (so `Limited` can't
+        // downgrade to cleartext either). A plain-HTTP hop would carry no PQ
+        // protection, no pinning and no authentication. Only the request URL
+        // is checked, so an `http://` proxy_url still works (HTTPS goes
+        // through it via CONNECT). Both cases surface as InvalidRequest; see
+        // `map_reqwest_err`.
+        builder = builder.https_only(true);
+
         builder = builder.redirect(match config.redirect_policy {
             RedirectPolicy::NoRedirects {} => Policy::none(),
             RedirectPolicy::SameOriginOnly {} => Policy::custom(|attempt| {
@@ -356,18 +366,20 @@ impl PqcHttpClient {
                 let resp = build_request!(c.request(method, &req.url))
                     .send()
                     .await
-                    .map_err(map_reqwest_err)?;
+                    .map_err(|e| map_reqwest_err(&e))?;
                 let final_url = resp.url().to_string();
                 (resp, final_url)
             }
             #[cfg(feature = "cache")]
             HttpBackend::Cached(c) => {
-                let slot = crate::cache::UrlSlot::new();
+                let slot = crate::cache::RequestSlot::new();
                 let resp = build_request!(c.request(method, &req.url).with_extension(slot.clone()))
                     .send()
                     .await
-                    .map_err(map_middleware_err)?;
-                let final_url = slot.take().unwrap_or_else(|| req.url.clone());
+                    // Prefer the classification made below the cache layer,
+                    // where the error was still typed (see RequestSlot).
+                    .map_err(|e| slot.take_error().unwrap_or_else(|| map_middleware_err(e)))?;
+                let final_url = slot.take_url().unwrap_or_else(|| req.url.clone());
                 (resp, final_url)
             }
         };
@@ -650,7 +662,7 @@ fn map_midbody_err(e: reqwest::Error) -> PqcError {
 #[cfg(feature = "cache")]
 fn map_middleware_err(e: reqwest_middleware::Error) -> PqcError {
     match e {
-        reqwest_middleware::Error::Reqwest(e) => map_reqwest_err(e),
+        reqwest_middleware::Error::Reqwest(e) => map_reqwest_err(&e),
         reqwest_middleware::Error::Middleware(e) => {
             log_failure_chain(|| e.chain());
             classify_err_chain(e.chain())
@@ -672,9 +684,20 @@ fn classify_err_chain<'a>(
             if req_err.is_timeout() {
                 return PqcError::Timeout;
             }
+            if is_refused_request(req_err) {
+                return PqcError::InvalidRequest;
+            }
         }
     }
     PqcError::Network
+}
+
+/// Errors that no retry can fix, so they must not surface as the retryable
+/// `Network`: a request reqwest refused to send (builder error, e.g. an
+/// `http://` URL under `https_only`), or a redirect it refused to follow (a
+/// non-https destination, or the redirect limit).
+fn is_refused_request(e: &reqwest::Error) -> bool {
+    e.is_builder() || e.is_redirect()
 }
 
 /// `PqcError` is flat by design, so the underlying cause is otherwise lost.
@@ -703,22 +726,52 @@ where
         .collect();
     chain()
         .map(|err| {
-            urls.iter()
-                .fold(err.to_string(), |msg, u| msg.replace(u.as_str(), "<url>"))
+            let msg = urls
+                .iter()
+                .fold(err.to_string(), |msg, u| msg.replace(u.as_str(), "<url>"));
+            // Causes that carry a URL only as text (e.g. http-cache's
+            // stringified "Cache error: … for url (…)") have no typed URL to
+            // match above, so also scrub any remaining http(s):// token.
+            scrub_urls(&msg)
         })
         .collect::<Vec<_>>()
         .join(" <- ")
+}
+
+/// Replace every `http://…` / `https://…` token in `msg` with `<url>`. A
+/// token ends at whitespace or a closing delimiter (`)`, `]`, `>`, quotes,
+/// `,`), which covers reqwest's "for url (…)" formatting.
+fn scrub_urls(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    loop {
+        let next = ["https://", "http://"]
+            .iter()
+            .filter_map(|scheme| rest.find(scheme))
+            .min();
+        let Some(start) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str("<url>");
+        let tail = &rest[start..];
+        let end = tail
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | ','))
+            .unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
 }
 
 /// Classify a `reqwest::Error` so callers can tell a transient blip (retry)
 /// from a pinning/trust/TLS failure (don't retry). Pass 1 typed-downcasts to
 /// `&rustls::Error`; pass 2 is a defense-in-depth substring fallback for the
 /// pinning marker when typed access is unavailable.
-fn map_reqwest_err(e: reqwest::Error) -> PqcError {
+pub(crate) fn map_reqwest_err(e: &reqwest::Error) -> PqcError {
     let url_str = e.url().map(|u| u.to_string());
 
     let chain = || {
-        std::iter::successors(Some(&e as &(dyn std::error::Error + 'static)), |err| {
+        std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |err| {
             err.source()
         })
     };
@@ -734,6 +787,12 @@ fn map_reqwest_err(e: reqwest::Error) -> PqcError {
         if let Some(rustls_err) = err.downcast_ref::<rustls::Error>() {
             return classify_rustls_error(rustls_err);
         }
+    }
+
+    // After the typed rustls pass (a TLS/trust/pinning cause always wins):
+    // refused requests and redirects are caller-visible, non-retryable.
+    if is_refused_request(e) {
+        return PqcError::InvalidRequest;
     }
 
     // Pass 2: substring fallback for the pinning marker and any rustls error
@@ -937,6 +996,80 @@ mod tests {
         assert!(
             text.contains("<url>"),
             "expected redaction marker in: {text}"
+        );
+    }
+
+    /// `https_only`: a plain-HTTP URL is refused before any connection is
+    /// made, as the typed, non-retryable InvalidRequest (not Network).
+    /// Offline: nothing is contacted.
+    #[tokio::test]
+    async fn plain_http_request_is_refused_as_invalid_request() {
+        use crate::types::{HttpMethod, HttpRequest};
+        let client = PqcHttpClient::new(config_with_proxy(None)).unwrap();
+        let result = client
+            .request(HttpRequest {
+                method: HttpMethod::Get,
+                url: "http://127.0.0.1:1/".to_string(),
+                headers: std::collections::HashMap::new(),
+                body: None,
+                body_stream: None,
+                body_stream_length: None,
+                timeout_ms: None,
+            })
+            .await;
+        assert!(
+            matches!(result, Err(PqcError::InvalidRequest)),
+            "http:// must be refused as InvalidRequest, got {:?}",
+            result.map(|r| r.status())
+        );
+    }
+
+    /// URLs that appear only as text (no typed reqwest::Error to read them
+    /// from) are scrubbed too — e.g. http-cache's stringified errors.
+    #[test]
+    fn failure_chain_scrubs_textual_urls() {
+        use super::describe_failure_chain;
+        let err = std::io::Error::other(
+            "Cache error: error following redirect for url (http://example.com/x?t=SECRET1) \
+             then https://other.example/y?k=SECRET2, done",
+        );
+        let text =
+            describe_failure_chain(|| std::iter::once(&err as &(dyn std::error::Error + 'static)));
+        assert!(!text.contains("SECRET"), "leaked: {text}");
+        assert_eq!(
+            text,
+            "Cache error: error following redirect for url (<url>) then <url>, done"
+        );
+    }
+
+    /// The cached backend must keep error types: http-cache stringifies
+    /// transport errors, so classification happens in the innermost
+    /// middleware. Offline: an http:// URL is refused by `https_only` below
+    /// the cache layer and must come back as InvalidRequest, not Network.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn cached_backend_keeps_typed_error() {
+        use crate::types::{HttpMethod, HttpRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config_with_proxy(None);
+        cfg.enable_cache = true;
+        cfg.cache_dir = Some(dir.path().to_string_lossy().into_owned());
+        let client = PqcHttpClient::new(cfg).unwrap();
+        let result = client
+            .request(HttpRequest {
+                method: HttpMethod::Get,
+                url: "http://127.0.0.1:1/".to_string(),
+                headers: std::collections::HashMap::new(),
+                body: None,
+                body_stream: None,
+                body_stream_length: None,
+                timeout_ms: None,
+            })
+            .await;
+        assert!(
+            matches!(result, Err(PqcError::InvalidRequest)),
+            "cached backend lost the error type: {:?}",
+            result.map(|r| r.status())
         );
     }
 

@@ -1253,13 +1253,26 @@ async fn remove_entry(disk: &DiskTier, cache_key: &str) -> u64 {
     reclaimed
 }
 
-/// Per-request slot for capturing the real response URL before the cache
-/// layer drops it (see [`capture_response_url`]). `client.rs` attaches one
-/// via request extensions and reads it back after `send()`.
+/// Per-request slot that the innermost middleware ([`capture_response_url`])
+/// fills with what the cache layer would otherwise lose: the real
+/// (post-redirect) response URL on success, or the error classified from the
+/// ORIGINAL typed `reqwest::Error` on failure. `client.rs` attaches one via
+/// request extensions and reads it back after `send()`.
+///
+/// Why the error: `http-cache` stringifies transport errors into its own
+/// "Cache error: …" type, so outside the middleware no typed rustls/reqwest
+/// error survives. Classified afterwards, every failure (trust, pinning,
+/// timeout, refused redirect) would collapse into the retryable `Network`.
 #[derive(Clone, Default)]
-pub struct UrlSlot(Arc<std::sync::Mutex<Option<String>>>);
+pub struct RequestSlot(Arc<std::sync::Mutex<SlotState>>);
 
-impl UrlSlot {
+#[derive(Default)]
+struct SlotState {
+    url: Option<String>,
+    error: Option<crate::error::PqcError>,
+}
+
+impl RequestSlot {
     pub fn new() -> Self {
         Self::default()
     }
@@ -1268,21 +1281,34 @@ impl UrlSlot {
     /// `StreamingCache` short-circuits before reaching it — so a HIT of a
     /// cacheable redirected response reports the request URL, unlike native
     /// caches, which retain the post-redirect URL.
-    pub fn take(&self) -> Option<String> {
-        self.0.lock().ok().and_then(|mut g| g.take())
+    pub fn take_url(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|mut g| g.url.take())
     }
 
-    fn set(&self, url: String) {
+    /// The typed classification of the transport error, if the request
+    /// failed below the cache layer.
+    pub fn take_error(&self) -> Option<crate::error::PqcError> {
+        self.0.lock().ok().and_then(|mut g| g.error.take())
+    }
+
+    fn set_url(&self, url: String) {
         if let Ok(mut g) = self.0.lock() {
-            *g = Some(url);
+            g.url = Some(url);
+        }
+    }
+
+    fn set_error(&self, error: crate::error::PqcError) {
+        if let Ok(mut g) = self.0.lock() {
+            g.error = Some(error);
         }
     }
 }
 
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Middleware recording the real (post-redirect) response URL into the
-/// request's [`UrlSlot`], when it carries one.
+/// Middleware recording the real (post-redirect) response URL — or, on
+/// failure, the typed error classification — into the request's
+/// [`RequestSlot`], when it carries one.
 ///
 /// Why: the streaming cache layer round-trips responses through
 /// `http::Response`, which drops reqwest's `ResponseUrl` extension; reqwest
@@ -1297,13 +1323,20 @@ fn capture_response_url<'a>(
     ext: &'a mut http::Extensions,
     next: reqwest_middleware::Next<'a>,
 ) -> BoxFuture<'a, reqwest_middleware::Result<reqwest::Response>> {
-    let slot = ext.get::<UrlSlot>().cloned();
+    let slot = ext.get::<RequestSlot>().cloned();
     Box::pin(async move {
-        let res = next.run(req, ext).await?;
+        let res = next.run(req, ext).await;
         if let Some(slot) = slot {
-            slot.set(res.url().to_string());
+            match &res {
+                Ok(resp) => slot.set_url(resp.url().to_string()),
+                // Classify while the error is still typed; see RequestSlot.
+                Err(reqwest_middleware::Error::Reqwest(e)) => {
+                    slot.set_error(crate::client::map_reqwest_err(e))
+                }
+                Err(reqwest_middleware::Error::Middleware(_)) => {}
+            }
         }
-        Ok(res)
+        res
     })
 }
 

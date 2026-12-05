@@ -128,6 +128,11 @@ pub struct PqcConfig {
     /// returned to the caller — it is *not* turned into an error. Callers that
     /// treat any `status < 400` as success should therefore check for 3xx, or
     /// read `final_url` on the response to confirm where the body came from.
+    ///
+    /// Under every policy the client is HTTPS-only: an `http://` request URL,
+    /// and a redirect to any non-https URL, fail with `InvalidRequest`. The
+    /// one exception is `SameOriginOnly`, which treats a scheme change as
+    /// cross-origin and returns the 3xx as described above.
     pub redirect_policy: RedirectPolicy,
 
     // ----- Concurrency -----
