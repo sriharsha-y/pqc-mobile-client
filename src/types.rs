@@ -80,6 +80,13 @@ pub struct HttpRequest {
     /// the provider and forwards them to the server without buffering
     /// the full payload — required for large file uploads on
     /// memory-constrained devices. Mutually exclusive with `body`.
+    ///
+    /// A streamed body can't be replayed, so a 307/308 redirect is NOT
+    /// followed even when the redirect policy allows it: the 3xx response
+    /// itself is returned as a normal response (not an error). Check for 3xx
+    /// (or compare `final_url`) on streaming uploads, or target the final URL
+    /// directly. 301/302/303 on POST still convert to a body-less GET and
+    /// follow, as in reqwest.
     #[uniffi(default = None)]
     pub body_stream: Option<Arc<dyn BodyProvider>>,
     /// Optional `Content-Length` hint when using `body_stream`. When

@@ -60,14 +60,16 @@ open class PqcURLProtocol: URLProtocol {
         configuration.protocolClasses = classes
     }
 
-    /// Like ``register(into:)`` but no-ops on iOS 26+ / macOS 15+ where
+    /// Like ``register(into:)`` but no-ops on iOS 26+ / macOS 26+ where
     /// URLSession already negotiates X25519MLKEM768 natively
     /// (Apple [HT122756](https://support.apple.com/en-us/122756)).
-    /// Call ``register(into:)`` directly if you need SPKI pinning on those
-    /// versions too.
+    ///
+    /// On those versions requests go through URLSession, so this library's
+    /// SPKI pinning, credential-free cache and other policies don't apply.
+    /// Call ``register(into:)`` directly if you rely on them.
     @objc(registerIfNeededInto:)
     public static func registerIfNeeded(into configuration: URLSessionConfiguration) {
-        if #available(iOS 26.0, macOS 15.0, *) { return }
+        if #available(iOS 26.0, macOS 26.0, *) { return }
         register(into: configuration)
     }
 
@@ -104,7 +106,33 @@ open class PqcURLProtocol: URLProtocol {
     /// `Task.cancel()` into Rust (mozilla/uniffi-rs#2771), so without this
     /// the underlying request keeps streaming bytes and holding the global +
     /// per-host semaphore permits long after URLSession told us to stop.
+    ///
+    /// Guarded by `stateLock` together with `stopped`: the Task sets it on
+    /// a background thread while URLSession calls `stopLoading()` on its
+    /// loading thread. Without the lock, a stop that arrived before the
+    /// response did would find nothing to cancel, and the response would
+    /// stream to completion (and call the client) after the stop.
     private var pqcResp: PqcResponse?
+    private var stopped = false
+    private let stateLock = NSLock()
+
+    /// Store `resp` for `stopLoading()`, unless loading was already stopped.
+    /// Returns false if stopped: the caller must cancel `resp` itself.
+    private func adopt(_ resp: PqcResponse) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if stopped { return false }
+        pqcResp = resp
+        return true
+    }
+
+    /// True once `stopLoading()` ran. URLProtocol must not call its client
+    /// after that, so every callback checks this first.
+    private var isStopped: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return stopped
+    }
 
     public override func startLoading() {
         let subclass = type(of: self)
@@ -116,26 +144,38 @@ open class PqcURLProtocol: URLProtocol {
                 let client = try subclass.clientFor(subclass)
                 let pqcReq = try Self.buildRequest(from: self.request, url: url)
                 let resp = try await client.request(req: pqcReq)
-                self.pqcResp = resp
+                // stopLoading() may have run while the request was in flight;
+                // it had no response to cancel then, so release it here.
+                guard self.adopt(resp) else {
+                    resp.cancel()
+                    return
+                }
                 try await self.emit(resp, originalURL: url)
             } catch is CancellationError {
                 // stopLoading() cancelled us; URLProtocol contract is to
                 // stay silent — URLSession owns the cancel notification.
             } catch {
+                // Same contract: no client callbacks after stopLoading().
+                if self.isStopped { return }
                 self.client?.urlProtocol(self, didFailWithError: subclass.mapError(error))
             }
         }
     }
 
     public override func stopLoading() {
-        let resp = self.pqcResp
-        self.pqcResp = nil
+        stateLock.lock()
+        stopped = true
+        let resp = pqcResp
+        pqcResp = nil
+        stateLock.unlock()
         pqcTask?.cancel()
         pqcTask = nil
         // Sync FFI call — releases the connection + permits NOW. No
         // detached Task, no async dance. `cancel()` is idempotent and
         // races safely with an `emit()` already in flight (the read
-        // loop observes `cancelled` at its next chunk boundary).
+        // loop observes `cancelled` at its next chunk boundary). If the
+        // response hasn't arrived yet, `adopt` sees `stopped` and the
+        // Task cancels it instead.
         resp?.cancel()
     }
 
@@ -223,12 +263,18 @@ open class PqcURLProtocol: URLProtocol {
             throw PqcError.InvalidRequest(message: "failed to construct HTTPURLResponse")
         }
 
+        // Every client callback re-checks `isStopped`: after stopLoading()
+        // the cancelled body reads as EOF, which must not be reported as a
+        // successful finish.
+        if isStopped { return }
         self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         while let chunk = try await pqcResp.readChunk() {
+            if isStopped { return }
             self.client?.urlProtocol(self, didLoad: Data(chunk))
         }
         // Eager permit release — don't wait on stopLoading() timing.
         pqcResp.cancel()
+        if isStopped { return }
         self.client?.urlProtocolDidFinishLoading(self)
     }
 

@@ -40,7 +40,9 @@ cat <<'EOF'
 Setup complete.
 
 Required environment for builds:
-  ANDROID_NDK_HOME = path to your Android NDK (r25c or newer recommended)
+  ANDROID_NDK_HOME = path to your Android NDK (r28 or newer recommended:
+                     16 KB-aligned .so by default, which Google Play
+                     requires for updates from 2027-02-01)
   Xcode            = installed, command-line tools selected (for iOS)
 
 Next steps:

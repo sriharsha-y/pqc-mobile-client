@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Debug, Error, uniffi::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum PqcError {
     #[error("network error")]

@@ -49,7 +49,13 @@ pub fn build_tls_config(cfg: &PqcConfig) -> Result<ClientConfig, PqcError> {
             rustls_platform_verifier::Verifier::new(provider.clone()).map_err(|_| PqcError::Tls)?,
         );
         let domains = decode_domain_pins(&cfg.pinned_domains)?;
-        let pinning = Arc::new(PinningVerifier::new(inner, domains));
+        // Same signature algorithms as the handshake, for the intermediate-pin
+        // path check.
+        let pinning = Arc::new(PinningVerifier::new(
+            inner,
+            domains,
+            provider.signature_verification_algorithms,
+        ));
 
         builder
             .dangerous()

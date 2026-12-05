@@ -87,7 +87,7 @@ The AAR lands at `android/build/outputs/aar/pqc-mobile-client-release.aar`. Refe
 
 ## 3. Native Android — OkHttp / Retrofit / Ktor
 
-OkHttp's `Interceptor` is the universal hook. The AAR ships an `open` base class `PqcInterceptor` whose defaults align with `OkHttpClient.Builder()` (10 s timeouts, no cache, 20-redirect cap) — with one deliberate divergence: cookies are managed by the Rust client (matching iOS), since OkHttp's own `cookieJar` is bypassed by the interceptor chain anyway. Subclass `PqcInterceptor` to customise the knobs you care about; the rest of the OkHttp pipeline — Retrofit, Ktor with the OkHttp engine, Apollo — inherits the swap unchanged.
+OkHttp's `Interceptor` is the universal hook. The AAR ships an `open` base class `PqcInterceptor` whose defaults align with `OkHttpClient.Builder()` (10 s connect, 10 s read-idle, no total call timeout, no cache, 20-redirect cap) — with one deliberate divergence: cookies are managed by the Rust client (matching iOS), since OkHttp's own `cookieJar` is bypassed by the interceptor chain anyway. Subclass `PqcInterceptor` to customise the knobs you care about; the rest of the OkHttp pipeline — Retrofit, Ktor with the OkHttp engine, Apollo — inherits the swap unchanged.
 
 ```kotlin
 import android.content.Context
@@ -309,7 +309,9 @@ Each `spkiSha256` is a base64-encoded SHA-256 hash of a certificate's **Subject 
 
 **Pinning is scoped per host.** A connection is pin-checked only against the entries whose `host` matches its SNI (exact, case-insensitive; or any subdomain when `includeSubdomains = true`). **A host with no matching entry is not pinned** — so pinning `api.example.com` never breaks requests to an unpinned CDN on the same client. To disable pinning entirely, pass an empty `pinnedDomains` list — *not* an entry with an empty `spkiSha256`, which is rejected at construction (an empty pin set would silently un-pin its host). IP-literal hosts are never pinned (matching is by hostname only). This mirrors Android's `NetworkSecurityConfig` `<domain>`/`<pin-set>` and Apple's `NSPinnedDomains`.
 
-Within a matched host, a pin matches if **any certificate in the server's chain — leaf or intermediate — has one of that host's SPKI hashes** (the leaf must still parse), the same semantics as OkHttp's `CertificatePinner`.
+Within a matched host, a pin matches when **the leaf has one of that host's SPKI hashes, or the leaf verifiably chains to a certificate in the server's chain that has one**. That's the same semantics as OkHttp's `CertificatePinner`, which pins against a cleaned, validated chain. For an intermediate (or presented root) pin, the library builds the path from the leaf to the pinned certificate, checking each signature and validity period, with that certificate as the only trust anchor. A pinned intermediate that is merely *present* in the server's list doesn't count. Otherwise an attacker holding any OS-trusted certificate for your host could append your public intermediate and pass. Fixed in the release after v0.13.0; earlier versions accepted presence alone, so upgrade if you pin intermediates.
+
+A pinned **root** only matches if the server sends it in its chain, which most servers don't. That's one more reason not to pin roots (see below).
 
 Compute from a live server (use `-showcerts` to also see the intermediate, the 2nd cert in the chain):
 
@@ -377,7 +379,16 @@ val bytes: ULong = client.cacheSizeBytes()  // e.g. to render "Clear cache (1.2 
 
 ### What gets cached
 
-Cacheability is decided by method + status + cache headers — not by extension or `Content-Type`. This is a **private** cache (`shared = false`), so it will cache `Authorization`-bearing responses when their headers permit (same as OkHttp/`URLCache`). Use `Cache-Control: no-store` server-side to keep sensitive endpoints out; `clearCache()` on logout is the backstop.
+Cacheability is decided by method + status + cache headers, not by extension or `Content-Type`. It's a **private** cache (`shared = false`), with one deliberate difference from OkHttp and `URLCache`: **credentialed traffic is never cached.**
+
+- **Credentialed requests bypass the cache entirely:** any request carrying `Authorization`, `Proxy-Authorization` or `Cookie` is neither served from nor written to it.
+- **Cookie-setting responses aren't stored:** any response with `Set-Cookie` stays out of the cache.
+- **Why:** the cache's RFC 9111 policy record keeps the full request and response headers, so a cached authenticated response would put the bearer token or cookie on disk in plaintext. iOS `Cache.db` leaking session tokens is a common pentest finding, and OWASP's guidance is to keep session data out of caches.
+- **Trade-off:** authenticated GETs (e.g. images behind a bearer token) are fetched every time. If you need those cached, cache them yourself, in encrypted storage.
+- **Upgrade cleanup:** the first cache use after upgrading wipes caches written by earlier versions, since they may hold persisted credentials.
+- **Still recommended:** `Cache-Control: no-store` on sensitive endpoints, and `clearCache()` on logout.
+
+**Memory-only caches** (no `cacheDir`) don't store responses without a `Content-Length` (chunked). Buffering an unbounded body to decide cacheability could exhaust memory.
 
 ### Notes / behavior vs. native
 

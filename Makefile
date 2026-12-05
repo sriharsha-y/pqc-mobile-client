@@ -53,4 +53,4 @@ sample: ## Build the Rust core for the RN sample (android + ios)
 
 clean: ## Remove build outputs (target/, generated/, android/libs/, root symlinks)
 	rm -rf target generated android/libs
-	rm -f PqcCore.xcframework pqc.swift
+	rm -f PqcCore.xcframework pqc.swift PqcConfig+Defaults.swift PqcURLProtocol.swift

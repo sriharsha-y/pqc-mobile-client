@@ -10,6 +10,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Weekly supply-chain scan of main (audit job only; see the `if:` on
+  # `check`). New RustSec advisories land against unchanged lockfiles, and
+  # PR/push triggers alone never re-scan a quiet main: v0.12.0's lockfile
+  # had accumulated 33 advisories unnoticed. Mondays 06:00 IST.
+  schedule:
+    - cron: "30 0 * * 1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,6 +29,8 @@ jobs:
   check:
     # Linux suffices (macOS minutes cost 10×; ios.yml covers the macOS path).
     name: check
+    # Scheduled runs are for the supply-chain audit only.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:

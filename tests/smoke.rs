@@ -147,10 +147,20 @@ async fn pin_failure_surfaces_typed_error() {
 #[tokio::test]
 async fn trust_failure_surfaces_typed_error() {
     let client = PqcHttpClient::new(default_test_config()).expect("client should construct");
-    let err = client
-        .request(get("https://expired.badssl.com/"))
-        .await
-        .expect_err("expired cert must fail");
+    // badssl.com intermittently resets the TCP connection before the TLS
+    // handshake ("Connection reset by peer", os error 54). That's correctly
+    // Network and never reaches certificate verification, so retry those
+    // attempts; any TLS-level outcome is asserted on the first try.
+    let mut err = PqcError::Network;
+    for _ in 0..4 {
+        err = client
+            .request(get("https://expired.badssl.com/"))
+            .await
+            .expect_err("expired cert must fail");
+        if !matches!(err, PqcError::Network) {
+            break;
+        }
+    }
     assert!(
         matches!(err, PqcError::TrustVerification),
         "expected TrustVerification, got {:?}",
