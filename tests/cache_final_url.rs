@@ -80,6 +80,7 @@ fn test_config(cache_dir: Option<&str>) -> PqcConfig {
         cache_dir: cache_dir.map(str::to_string),
         max_cache_bytes: None,
         max_memory_cache_bytes: None,
+        require_post_quantum: false,
     }
 }
 

@@ -8,11 +8,11 @@
  *
  *   https://pq.cloudflareresearch.com/cdn-cgi/trace  →  "kex=..." line
  *
- * We read the server's `kex=` rather than a client header because the
- * negotiated group is a property of the TLS *connection*, and the Rust
- * core can only observe it via a process-global side-channel that races
- * under concurrent requests. The edge's report is server-authoritative
- * and correct even under parallel requests. See docs/ios.md, docs/android.md.
+ * We read the server's `kex=` because this sample goes through fetch (the
+ * OkHttp interceptor / URLProtocol), which doesn't pass the client's
+ * handshake details back to JS. Native code calling PqcHttpClient
+ * directly can read `keyExchangeGroup()` / `isPostQuantum()` on the
+ * response instead. See docs/ios.md, docs/android.md §9.
  *
  * Toggle ON  → kex=X25519MLKEM768   Toggle OFF → kex=X25519
  *

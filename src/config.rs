@@ -113,8 +113,9 @@ pub struct PqcConfig {
     /// are honored; reqwest coerces a bare `host:port` to `http://`, and only
     /// unparseable values fail `PqcHttpClient::new` with `InvalidRequest`.
     ///
-    /// `None` (default) adds no proxy, but reqwest still honors `HTTP(S)_PROXY`
-    /// env vars if set. Leave `None` in production.
+    /// `None` (default) connects directly. The `HTTP_PROXY` / `HTTPS_PROXY` /
+    /// `ALL_PROXY` environment variables are ignored (they are process-wide,
+    /// so any linked SDK could set them). Leave `None` in production.
     #[uniffi(default = None)]
     pub proxy_url: Option<String>,
 
@@ -133,6 +134,12 @@ pub struct PqcConfig {
     /// and a redirect to any non-https URL, fail with `InvalidRequest`. The
     /// one exception is `SameOriginOnly`, which treats a scheme change as
     /// cross-origin and returns the 3xx as described above.
+    ///
+    /// When a redirect is followed to another origin (`Limited`), the
+    /// `Authorization`, `Cookie` and `Proxy-Authorization` request headers
+    /// are dropped (OkHttp drops `Authorization` the same way); other custom
+    /// headers, e.g. an API-key header, are sent on. No `Referer` header is ever added. Pins
+    /// apply per host, so the new host is checked against its own pins.
     pub redirect_policy: RedirectPolicy,
 
     // ----- Concurrency -----
@@ -207,6 +214,26 @@ pub struct PqcConfig {
     /// caps that drove OkHttp's choice no longer apply.
     #[uniffi(default = None)]
     pub max_memory_cache_bytes: Option<u64>,
+
+    // ----- Post-quantum policy -----
+    /// Strict post-quantum mode (default false). When true, the client speaks
+    /// TLS 1.3 only and offers only post-quantum key exchanges
+    /// (`X25519MLKEM768`, `SecP256r1MLKEM768`, `MLKEM1024`). A server that
+    /// can't agree one fails with `PqcError::PqUnavailable` before any request
+    /// data is sent, instead of silently falling back to classical `X25519`.
+    ///
+    /// It applies to every host this client contacts, redirect targets
+    /// included. To be strict with some hosts only, create a second
+    /// `PqcHttpClient` for them. With the default (false), PQ is still
+    /// offered first and used whenever the server supports it; check
+    /// `PqcResponse.isPostQuantum()` to see what a response actually got.
+    ///
+    /// Only the key exchange is post-quantum. Certificates are still
+    /// RSA/ECDSA, verified by the OS, until the web PKI issues ML-DSA
+    /// certificates. That protects recorded traffic from later decryption;
+    /// impersonation would need a quantum computer at connection time.
+    #[uniffi(default = false)]
+    pub require_post_quantum: bool,
 }
 
 /// What the client does on a 3xx. The reqwest default (10 unbounded
@@ -262,5 +289,6 @@ fn pqc_config_field_destructure_check(cfg: PqcConfig) {
         cache_dir: _,
         max_cache_bytes: _,
         max_memory_cache_bytes: _,
+        require_post_quantum: _,
     } = cfg;
 }

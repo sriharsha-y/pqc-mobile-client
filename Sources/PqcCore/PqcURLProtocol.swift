@@ -39,6 +39,7 @@ open class PqcURLProtocol: URLProtocol {
             case .TrustVerification: return URLError(.serverCertificateUntrusted)
             case .Network:           return URLError(.networkConnectionLost)
             case .Tls:               return URLError(.secureConnectionFailed)
+            case .PqUnavailable:     return URLError(.secureConnectionFailed)
             case .InvalidRequest:    return URLError(.badURL)
             }
         }

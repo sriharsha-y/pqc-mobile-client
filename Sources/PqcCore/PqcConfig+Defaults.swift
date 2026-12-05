@@ -14,7 +14,7 @@ public extension PqcConfig {
     /// `URLSessionConfiguration.init(correctly:)`. Safe to call from any
     /// thread.
     ///
-    /// Mirrors all 15 fields of `PqcConfig`. Concurrency / DNS /
+    /// Mirrors all 16 fields of `PqcConfig`. Concurrency / DNS /
     /// read-idle defaults match the Rust struct's
     /// `#[uniffi(default = ...)]`; caching defaults are the
     /// URLSession-parity values noted above.
@@ -33,7 +33,8 @@ public extension PqcConfig {
         enableCache: Bool = true,
         cacheDir: String? = nil,
         maxCacheBytes: UInt64? = 20 * 1024 * 1024,
-        maxMemoryCacheBytes: UInt64? = nil
+        maxMemoryCacheBytes: UInt64? = nil,
+        requirePostQuantum: Bool = false
     ) -> PqcConfig {
         PqcConfig(
             pinnedDomains: pinnedDomains,
@@ -50,7 +51,8 @@ public extension PqcConfig {
             enableCache: enableCache,
             cacheDir: cacheDir ?? PqcConfig.defaultCacheDirectory(),
             maxCacheBytes: maxCacheBytes,
-            maxMemoryCacheBytes: maxMemoryCacheBytes
+            maxMemoryCacheBytes: maxMemoryCacheBytes,
+            requirePostQuantum: requirePostQuantum
         )
     }
 
