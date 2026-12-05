@@ -1451,8 +1451,10 @@ public struct CertPin {
     public var includeSubdomains: Bool
     /**
      * Base64 SHA-256 of a DER SPKI (standard or URL-safe) accepted for this
-     * host. A connection matches if ANY cert in its chain — leaf or
-     * intermediate — carries one of these hashes (the leaf must still parse).
+     * host. A connection matches if the leaf carries one of these hashes, or
+     * if the leaf verifiably chains (signatures + validity) to a server-sent
+     * intermediate/root that carries one. Mere presence of a pinned
+     * certificate in the server's list is not enough. The leaf must parse.
      * See `src/pinning.rs` for pin-selection guidance (intermediate CA, >= 2
      * pins, never a public root).
      */
@@ -1486,8 +1488,10 @@ public struct CertPin {
          */includeSubdomains: Bool = false, 
         /**
          * Base64 SHA-256 of a DER SPKI (standard or URL-safe) accepted for this
-         * host. A connection matches if ANY cert in its chain — leaf or
-         * intermediate — carries one of these hashes (the leaf must still parse).
+         * host. A connection matches if the leaf carries one of these hashes, or
+         * if the leaf verifiably chains (signatures + validity) to a server-sent
+         * intermediate/root that carries one. Mere presence of a pinned
+         * certificate in the server's list is not enough. The leaf must parse.
          * See `src/pinning.rs` for pin-selection guidance (intermediate CA, >= 2
          * pins, never a public root).
          */spkiSha256: [String], 
@@ -1595,6 +1599,13 @@ public struct HttpRequest {
      * the provider and forwards them to the server without buffering
      * the full payload — required for large file uploads on
      * memory-constrained devices. Mutually exclusive with `body`.
+     *
+     * A streamed body can't be replayed, so a 307/308 redirect is NOT
+     * followed even when the redirect policy allows it: the 3xx response
+     * itself is returned as a normal response (not an error). Check for 3xx
+     * (or compare `final_url`) on streaming uploads, or target the final URL
+     * directly. 301/302/303 on POST still convert to a body-less GET and
+     * follow, as in reqwest.
      */
     public var bodyStream: BodyProvider?
     /**
@@ -1621,6 +1632,13 @@ public struct HttpRequest {
          * the provider and forwards them to the server without buffering
          * the full payload — required for large file uploads on
          * memory-constrained devices. Mutually exclusive with `body`.
+         *
+         * A streamed body can't be replayed, so a 307/308 redirect is NOT
+         * followed even when the redirect policy allows it: the 3xx response
+         * itself is returned as a normal response (not an error). Check for 3xx
+         * (or compare `final_url`) on streaming uploads, or target the final URL
+         * directly. 301/302/303 on POST still convert to a body-less GET and
+         * follow, as in reqwest.
          */bodyStream: BodyProvider? = nil, 
         /**
          * Optional `Content-Length` hint when using `body_stream`. When
@@ -1779,6 +1797,11 @@ public struct PqcConfig {
      * returned to the caller — it is *not* turned into an error. Callers that
      * treat any `status < 400` as success should therefore check for 3xx, or
      * read `final_url` on the response to confirm where the body came from.
+     *
+     * Under every policy the client is HTTPS-only: an `http://` request URL,
+     * and a redirect to any non-https URL, fail with `InvalidRequest`. The
+     * one exception is `SameOriginOnly`, which treats a scheme change as
+     * cross-origin and returns the 3xx as described above.
      */
     public var redirectPolicy: RedirectPolicy
     /**
@@ -1808,10 +1831,14 @@ public struct PqcConfig {
      * the platform HTTP caches (Android OkHttp `Cache`, iOS `URLCache`):
      * cacheability is decided by request method + response status + cache
      * headers (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, …), never by
-     * file type / `Content-Type`. A private cache (`shared = false`), so it
-     * honors `no-store`/`no-cache` but — like the native private caches —
-     * will cache responses to `Authorization`-bearing requests when their
-     * headers permit; suppress those by having the server send `no-store`.
+     * file type / `Content-Type`. A private cache (`shared = false`) that
+     * honors `no-store`/`no-cache`, with one deliberate divergence from the
+     * native caches: credentialed traffic is never cached. Requests carrying
+     * `Authorization`, `Proxy-Authorization` or `Cookie` bypass the cache, and
+     * responses with `Set-Cookie` are not stored, because the persisted cache
+     * policy would otherwise hold those secrets in plaintext. Caches written
+     * by earlier versions are wiped once on first use. A memory-only cache
+     * (`cache_dir = None`) does not store bodies without a `Content-Length`.
      *
      * Only effective in builds compiled with the `cache` cargo feature; in a
      * feature-less build this is a no-op (and `clear_cache`/`cache_size_bytes`
@@ -1927,6 +1954,11 @@ public struct PqcConfig {
          * returned to the caller — it is *not* turned into an error. Callers that
          * treat any `status < 400` as success should therefore check for 3xx, or
          * read `final_url` on the response to confirm where the body came from.
+         *
+         * Under every policy the client is HTTPS-only: an `http://` request URL,
+         * and a redirect to any non-https URL, fail with `InvalidRequest`. The
+         * one exception is `SameOriginOnly`, which treats a scheme change as
+         * cross-origin and returns the 3xx as described above.
          */redirectPolicy: RedirectPolicy, 
         /**
          * Maximum concurrent in-flight requests across all hosts. Acquired
@@ -1953,10 +1985,14 @@ public struct PqcConfig {
          * the platform HTTP caches (Android OkHttp `Cache`, iOS `URLCache`):
          * cacheability is decided by request method + response status + cache
          * headers (`Cache-Control`, `ETag`, `Last-Modified`, `Vary`, …), never by
-         * file type / `Content-Type`. A private cache (`shared = false`), so it
-         * honors `no-store`/`no-cache` but — like the native private caches —
-         * will cache responses to `Authorization`-bearing requests when their
-         * headers permit; suppress those by having the server send `no-store`.
+         * file type / `Content-Type`. A private cache (`shared = false`) that
+         * honors `no-store`/`no-cache`, with one deliberate divergence from the
+         * native caches: credentialed traffic is never cached. Requests carrying
+         * `Authorization`, `Proxy-Authorization` or `Cookie` bypass the cache, and
+         * responses with `Set-Cookie` are not stored, because the persisted cache
+         * policy would otherwise hold those secrets in plaintext. Caches written
+         * by earlier versions are wiped once on first use. A memory-only cache
+         * (`cache_dir = None`) does not store bodies without a `Content-Length`.
          *
          * Only effective in builds compiled with the `cache` cargo feature; in a
          * feature-less build this is a no-op (and `clear_cache`/`cache_size_bytes`
