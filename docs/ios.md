@@ -42,7 +42,7 @@ In your app's `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/sriharsha-y/pqc-mobile-client.git", from: "0.14.0") // x-release-please-version
+    .package(url: "https://github.com/sriharsha-y/pqc-mobile-client.git", from: "0.15.0") // x-release-please-version
 ],
 targets: [
     .target(
@@ -63,7 +63,7 @@ SPM verifies the release asset's SHA256 at download time. CocoaPods does not; in
 [CocoaPods Trunk became permanently read-only on 2026-12-02](https://blog.cocoapods.org/CocoaPods-Support-Plans/). The central registry accepts no new versions, so `pod 'PqcCore', '~> X.Y'` resolves to **0.12.0 at most** and never sees later releases. The `pod` tool itself still works (React Native's iOS build keeps using it); point it at the podspec for a release tag instead:
 
 ```ruby
-pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.14.0/PqcCore.podspec' # x-release-please-version
+pod 'PqcCore', :podspec => 'https://raw.githubusercontent.com/sriharsha-y/pqc-mobile-client/v0.15.0/PqcCore.podspec' # x-release-please-version
 ```
 
 `pod install` fetches the podspec at that tag, downloads `PqcCore-X.Y.Z.zip` (XCFramework + Swift bindings) from the matching GitHub Release, and wires it in. No Trunk access or local build of this repo is needed.
