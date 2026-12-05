@@ -5,7 +5,10 @@ import android.os.Build
 
 /**
  * Builds a [PqcConfig] whose defaults align with `OkHttpClient.Builder()`:
- * 10 s timeouts, no cache, up to 20 redirects. One deliberate divergence
+ * no cache, up to 20 redirects, and OkHttp's timeouts: 10 s connect, 10 s
+ * read-idle, and no total call timeout (OkHttp's `callTimeout` defaults
+ * to 0). A total cap would kill any download longer than that cap; set
+ * `defaultTimeoutMs` yourself if you want one. One deliberate divergence
  * — cookies are managed by the Rust client (matching iOS) since OkHttp's
  * `cookieJar` is bypassed by the chain order anyway. Safe to call from
  * any thread.
@@ -17,9 +20,9 @@ import android.os.Build
 fun PqcConfig.Companion.platformDefault(
     context: Context? = null,
     pinnedDomains: List<CertPin> = emptyList(),
-    defaultTimeoutMs: ULong? = 10_000UL,
+    defaultTimeoutMs: ULong? = null,
     connectTimeoutMs: ULong? = 10_000UL,
-    readIdleTimeoutMs: ULong? = null,
+    readIdleTimeoutMs: ULong? = 10_000UL,
     enableCookies: Boolean = true,
     userAgent: String? = null,
     dnsResolver: DnsResolver? = null,

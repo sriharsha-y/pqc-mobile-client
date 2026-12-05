@@ -87,7 +87,7 @@ The AAR lands at `android/build/outputs/aar/pqc-mobile-client-release.aar`. Refe
 
 ## 3. Native Android — OkHttp / Retrofit / Ktor
 
-OkHttp's `Interceptor` is the universal hook. The AAR ships an `open` base class `PqcInterceptor` whose defaults align with `OkHttpClient.Builder()` (10 s timeouts, no cache, 20-redirect cap) — with one deliberate divergence: cookies are managed by the Rust client (matching iOS), since OkHttp's own `cookieJar` is bypassed by the interceptor chain anyway. Subclass `PqcInterceptor` to customise the knobs you care about; the rest of the OkHttp pipeline — Retrofit, Ktor with the OkHttp engine, Apollo — inherits the swap unchanged.
+OkHttp's `Interceptor` is the universal hook. The AAR ships an `open` base class `PqcInterceptor` whose defaults align with `OkHttpClient.Builder()` (10 s connect, 10 s read-idle, no total call timeout, no cache, 20-redirect cap) — with one deliberate divergence: cookies are managed by the Rust client (matching iOS), since OkHttp's own `cookieJar` is bypassed by the interceptor chain anyway. Subclass `PqcInterceptor` to customise the knobs you care about; the rest of the OkHttp pipeline — Retrofit, Ktor with the OkHttp engine, Apollo — inherits the swap unchanged.
 
 ```kotlin
 import android.content.Context
