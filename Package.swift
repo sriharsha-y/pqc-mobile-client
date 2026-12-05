@@ -8,7 +8,7 @@
 
 import PackageDescription
 
-let version = "0.12.0"
+let version = "0.13.0"
 
 let package = Package(
     name: "PqcCore",
@@ -25,7 +25,7 @@ let package = Package(
         .binaryTarget(
             name: "pqcFFI",
             url: "https://github.com/sriharsha-y/pqc-mobile-client/releases/download/v\(version)/PqcCore-\(version).zip",
-            checksum: "d0c82927d50d9edac9ebf9b53e31bb40c20256ec2b120f9e816f4a452f6c218c"
+            checksum: "0e754b6650d98d1a042153c693e971722ee5d9b08c39f07a7abb9def9d22f46f"
         ),
         // UniFFI-generated Swift binding under Sources/PqcCore, refreshed by
         // `publish-swiftpm` each release. Its `import pqcFFI` matches the
