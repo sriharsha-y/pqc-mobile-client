@@ -505,3 +505,44 @@ async fn body_and_body_stream_both_set_rejected() {
         err
     );
 }
+
+/// A cross-origin redirect followed under `Limited` must not carry the
+/// caller's credentials, or a `Referer` holding the original URL (with its
+/// query string), to the new origin. postman-echo's `/redirect-to` sends us
+/// to httpbin.org, whose `/headers` echoes what it received.
+#[tokio::test]
+async fn cross_origin_redirect_drops_credentials_and_referer() {
+    let mut cfg = default_test_config();
+    cfg.redirect_policy = RedirectPolicy::Limited { max: 5 };
+    let client = PqcHttpClient::new(cfg).expect("client should construct");
+
+    let mut req = get(
+        "https://postman-echo.com/redirect-to?url=https%3A%2F%2Fhttpbin.org%2Fheaders&token=SECRET_QS",
+    );
+    req.headers.insert(
+        "authorization".to_string(),
+        vec!["Bearer SECRET_BEARER".to_string()],
+    );
+    req.headers
+        .insert("cookie".to_string(), vec!["sid=SECRET_COOKIE".to_string()]);
+
+    let resp = request_resilient(&client, req).await;
+    assert_eq!(
+        resp.status(),
+        200,
+        "redirect should be followed to /headers"
+    );
+    assert!(
+        resp.final_url().starts_with("https://httpbin.org/headers"),
+        "final_url should be the redirect target, got {}",
+        resp.final_url()
+    );
+    let body = String::from_utf8(resp.bytes().await.expect("body drain")).expect("utf-8 body");
+    let lower = body.to_ascii_lowercase();
+    for leaked in ["secret_bearer", "secret_cookie", "secret_qs", "\"referer\""] {
+        assert!(
+            !lower.contains(leaked),
+            "{leaked} reached the redirect target: {body}"
+        );
+    }
+}

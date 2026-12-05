@@ -113,8 +113,9 @@ pub struct PqcConfig {
     /// are honored; reqwest coerces a bare `host:port` to `http://`, and only
     /// unparseable values fail `PqcHttpClient::new` with `InvalidRequest`.
     ///
-    /// `None` (default) adds no proxy, but reqwest still honors `HTTP(S)_PROXY`
-    /// env vars if set. Leave `None` in production.
+    /// `None` (default) connects directly. The `HTTP_PROXY` / `HTTPS_PROXY` /
+    /// `ALL_PROXY` environment variables are ignored (they are process-wide,
+    /// so any linked SDK could set them). Leave `None` in production.
     #[uniffi(default = None)]
     pub proxy_url: Option<String>,
 
@@ -133,6 +134,12 @@ pub struct PqcConfig {
     /// and a redirect to any non-https URL, fail with `InvalidRequest`. The
     /// one exception is `SameOriginOnly`, which treats a scheme change as
     /// cross-origin and returns the 3xx as described above.
+    ///
+    /// When a redirect is followed to another origin (`Limited`), the
+    /// `Authorization`, `Cookie` and `Proxy-Authorization` request headers
+    /// are dropped (OkHttp drops `Authorization` the same way); other custom
+    /// headers, e.g. an API-key header, are sent on. No `Referer` header is ever added. Pins
+    /// apply per host, so the new host is checked against its own pins.
     pub redirect_policy: RedirectPolicy,
 
     // ----- Concurrency -----

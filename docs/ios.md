@@ -558,4 +558,5 @@ Two prerequisites for HTTPS interception to actually work (identical to inspecti
 
 Notes:
 - Use your machine's **LAN IP**, not `localhost`, when debugging on a physical device. Embedded credentials are honored (`http://user:pass@host:port`); a bare `host:port` is treated as `http://`, and only an unparseable value fails `PqcHttpClient(config:)` with `PqcError.InvalidRequest`.
+- With `proxyUrl` `nil` the client connects directly. It does not use the device's Wi-Fi proxy setting, and it ignores the `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` environment variables (process-wide state any linked SDK could set).
 - This is the supported way to inspect Rust-stack traffic — JS-XHR inspectors (Reactotron/Flipper) only see RN's JS layer and show incomplete URLs for these requests. **Leave `proxyUrl` `nil` in production.**

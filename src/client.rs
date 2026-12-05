@@ -141,10 +141,26 @@ impl PqcHttpClient {
         // traffic. reqwest coerces a bare host:port to http://; only an
         // unparseable value errors. MITM still needs the CA OS-trusted +
         // pinning off — see PqcConfig::proxy_url.
-        if let Some(ref proxy) = config.proxy_url {
-            builder =
-                builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| PqcError::InvalidRequest)?);
-        }
+        //
+        // Without one, connect directly. reqwest otherwise falls back to its
+        // "system" proxy, which (the `system-proxy` feature being off) means
+        // the HTTP_PROXY / HTTPS_PROXY / ALL_PROXY env vars: process-wide
+        // state any linked SDK can set, and which would route every request
+        // through a host the app never configured. `proxy()` already turns
+        // that fallback off, so only the `None` arm needs `no_proxy()`.
+        builder = match config.proxy_url {
+            Some(ref proxy) => {
+                builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| PqcError::InvalidRequest)?)
+            }
+            None => builder.no_proxy(),
+        };
+
+        // No Referer on redirects. reqwest adds one by default, holding the
+        // full previous URL (query string included) even when the redirect
+        // goes to another origin, so a token in a query parameter would leak
+        // to the redirect target. OkHttp never adds a Referer; an API client
+        // has no use for one.
+        builder = builder.referer(false);
 
         // HTTPS only, for requests AND redirects: reqwest rejects an
         // `http://` request URL, and refuses to follow any redirect to a
