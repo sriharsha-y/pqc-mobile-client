@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.15.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.14.0...v0.15.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* PqcError has a new PqUnavailable case, so exhaustive Swift switch / Kotlin when over PqcError/PqcException must handle it.
+
+### Features
+
+* strict post-quantum mode and per-response key-exchange reporting ([9b9ae41](https://github.com/sriharsha-y/pqc-mobile-client/commit/9b9ae419ed9d562b39571db85ed83e06d26cd503))
+
+
+### Bug Fixes
+
+* **client:** ignore proxy env vars and stop sending Referer on redirects ([98a65ab](https://github.com/sriharsha-y/pqc-mobile-client/commit/98a65ab5b0410196f4a0a37c883dcc5c12d1cf3c))
+
 ## [0.14.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.13.0...v0.14.0) (2026-12-05)
 
 
