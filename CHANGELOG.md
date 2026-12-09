@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.1](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.15.0...v0.15.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **client:** release in-flight permits when a response body is finished ([9463c95](https://github.com/sriharsha-y/pqc-mobile-client/commit/9463c959159fa340e569e07c876b7ea76490490b))
+* **client:** release in-flight permits when a response body is finished ([e9a4a64](https://github.com/sriharsha-y/pqc-mobile-client/commit/e9a4a6448342bb4d6f25ea3582961c7dee584dd2)), closes [#58](https://github.com/sriharsha-y/pqc-mobile-client/issues/58)
+
 ## [0.15.0](https://github.com/sriharsha-y/pqc-mobile-client/compare/v0.14.0...v0.15.0) (2026-12-05)
 
 
