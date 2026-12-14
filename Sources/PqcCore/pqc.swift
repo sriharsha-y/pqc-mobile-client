@@ -1097,10 +1097,11 @@ public func FfiConverterTypePqcHttpClient_lower(_ value: PqcHttpClient) -> Unsaf
  * # Lifecycle
  *
  * The connection and the inflight semaphore permits live inside
- * this object. `cancel()` releases the permits synchronously — a
- * foreign wrapper that outlives the body close (Android Kotlin
- * Cleaner) does NOT stall the per-host gate; `Drop` is the natural
- * fallback when `cancel()` wasn't issued.
+ * this object. Reading the body to the end (`read_chunk` returning
+ * `None`, or `bytes` returning), a body error, or `cancel()` releases
+ * the permits immediately — a foreign wrapper that outlives the body
+ * (Android Kotlin Cleaner) does NOT stall the gates; `Drop` is the
+ * fallback for a response abandoned before its body was read.
  *
  * # Cancellation note
  *
@@ -1218,10 +1219,11 @@ public protocol PqcResponseProtocol: AnyObject, Sendable {
  * # Lifecycle
  *
  * The connection and the inflight semaphore permits live inside
- * this object. `cancel()` releases the permits synchronously — a
- * foreign wrapper that outlives the body close (Android Kotlin
- * Cleaner) does NOT stall the per-host gate; `Drop` is the natural
- * fallback when `cancel()` wasn't issued.
+ * this object. Reading the body to the end (`read_chunk` returning
+ * `None`, or `bytes` returning), a body error, or `cancel()` releases
+ * the permits immediately — a foreign wrapper that outlives the body
+ * (Android Kotlin Cleaner) does NOT stall the gates; `Drop` is the
+ * fallback for a response abandoned before its body was read.
  *
  * # Cancellation note
  *
